@@ -34,6 +34,7 @@
             <button id="connect-button" class="primary" type="submit" disabled>连接</button>
           </form>
           <p class="connection-help">在电脑上打开服务的 /setup 页面，可查看连接信息。</p>
+          <p class="field-note" id="server-details" role="status" hidden></p>
           <a class="diagnostic-link" href="/verification.html">SQLite 检查</a>
           <button id="notification-settings" class="quiet" type="button">任务提醒</button>
         </section>
@@ -152,7 +153,10 @@
           <p id="options-current" class="field-note"></p>
           <p id="options-catalog-status" class="field-note" role="status" hidden></p>
           <div class="field-pair"><label>模型<select id="options-model"></select></label><label>思考深度<select id="options-thinking"></select></label></div>
-          <p class="field-note">所选参数用于下一轮。执行中追加沿用当前轮次的参数。</p>
+          <p class="field-note">所选模型和思考深度用于下一轮。</p>
+          <p id="control-note" class="field-note" hidden>桌面仅提供状态读取。运行中可排队，停止、追加和审批请在电脑操作。</p>
+          <label id="speed-field" hidden>当前会话速度<select id="options-speed"></select></label>
+          <p class="field-note" id="speed-note" hidden>保存后调整电脑上当前模型的速度。加速可能额外消耗额度。</p>
           <fieldset id="permission-mode-fields" hidden><legend>权限模式</legend><div id="permission-modes"></div></fieldset>
           <p id="permission-status" class="field-note" role="status"></p>
           <p id="options-error" class="form-error" role="alert" hidden></p>

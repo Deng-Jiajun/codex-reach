@@ -38,12 +38,19 @@ fn now() -> i64 {
 }
 
 impl Events {
+    pub fn healthy(&self) -> bool {
+        self.error.lock().is_ok_and(|error| error.is_none())
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS notification_events(sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL, content TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS notification_watch(thread_id TEXT PRIMARY KEY,title TEXT NOT NULL,updated_at REAL NOT NULL,status TEXT NOT NULL,turn_id TEXT,active INTEGER NOT NULL DEFAULT 0,dirty INTEGER NOT NULL DEFAULT 1,created_at INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS notification_meta(key TEXT PRIMARY KEY,value INTEGER NOT NULL);")?;
+            CREATE TABLE IF NOT EXISTS notification_meta(key TEXT PRIMARY KEY,value INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS notification_wait(thread_id TEXT NOT NULL, kind TEXT NOT NULL,
+                turn_id TEXT NOT NULL, occurrence INTEGER NOT NULL, waiting INTEGER NOT NULL,
+                PRIMARY KEY(thread_id, kind));")?;
         db.execute(
             "INSERT OR IGNORE INTO notification_meta VALUES('started_at',?1)",
             [now()],
@@ -111,6 +118,39 @@ impl Events {
             self.changed.notify_waiters();
         }
         Ok(())
+    }
+
+    fn desktop_wait(
+        &self,
+        watch: &Watch,
+        turn: &str,
+        kind: &str,
+        body: &str,
+        waiting: bool,
+    ) -> Result<()> {
+        // App Tools reports flags without request IDs. Preserve each observed transition across restarts.
+        let occurrence: i64 = {
+            let db = self
+                .db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("提醒数据库锁不可用"))?;
+            if !waiting {
+                db.execute("UPDATE notification_wait SET waiting=0 WHERE thread_id=?1 AND kind=?2 AND waiting=1", params![watch.id,kind])?;
+                return Ok(());
+            }
+            db.query_row("INSERT INTO notification_wait(thread_id,kind,turn_id,occurrence,waiting)
+                VALUES(?1,?2,?3,1,1) ON CONFLICT(thread_id,kind) DO UPDATE SET
+                occurrence=occurrence+(waiting=0 OR turn_id<>excluded.turn_id), turn_id=excluded.turn_id,
+                waiting=1 RETURNING occurrence",params![watch.id,kind,turn],|row|row.get(0))?
+        };
+        self.emit(
+            format!("{}:{turn}:desktop:{kind}:{occurrence}", watch.id),
+            watch,
+            turn,
+            kind,
+            body,
+            None,
+        )
     }
 
     fn saved(&self, watch: &Watch, turn: Option<&str>, active: bool) -> Result<()> {
@@ -248,7 +288,7 @@ async fn inspect(state: &AppState, watch: &Watch) -> Result<()> {
         || recent_turn
         || (watch.turn.is_some() && latest != watch.turn);
     let live = if inspect_live {
-        state.ipc().await?.live(&watch.id, None).await?
+        state.runtime(&watch.id, None).await?
     } else {
         json!({"available":false})
     };
@@ -258,6 +298,18 @@ async fn inspect(state: &AppState, watch: &Watch) -> Result<()> {
             .as_str()
             .or(latest.as_deref())
             .unwrap_or("");
+        if live["control"] == false
+            && let Some(turn) = live["activeTurnId"].as_str()
+        {
+            for (field, kind, body) in [
+                ("waitingOnApproval", "approval", "请在电脑端处理审批"),
+                ("waitingOnUserInput", "question", "请在电脑端回答问题"),
+            ] {
+                state
+                    .events
+                    .desktop_wait(watch, turn, kind, body, live[field] == true)?;
+            }
+        }
         for request in live["requests"].as_array().into_iter().flatten() {
             let kind = if request["method"] == "item/tool/requestUserInput" {
                 "question"
@@ -367,6 +419,37 @@ pub async fn run(state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn flag_polling_deduplicates_until_desktop_leaves_waiting_state() {
+        let path = std::env::temp_dir().join(format!("reach-wait-{}.db", uuid::Uuid::new_v4()));
+        let watch = Watch {
+            id: "chat".into(),
+            title: "test".into(),
+            turn: None,
+            active: true,
+            created_at: 1,
+            status: "active".into(),
+        };
+        {
+            let events = Events::open(&path).unwrap();
+            events
+                .desktop_wait(&watch, "turn", "approval", "approval", true)
+                .unwrap();
+        }
+        let events = Events::open(&path).unwrap();
+        for waiting in [true, true, false, true, true] {
+            events
+                .desktop_wait(&watch, "turn", "approval", "approval", waiting)
+                .unwrap();
+        }
+        assert_eq!(
+            events.page(0).unwrap()["events"].as_array().unwrap().len(),
+            2
+        );
+        drop(events);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn notification_identity_is_durable_and_cursor_replays_offline_events() {
         let events = Events::open(Path::new(":memory:")).unwrap();

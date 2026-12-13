@@ -11,6 +11,8 @@ uploads = {}
 grants = {}
 events = []
 queues = {}
+desktop_drafts = {}
+speeds = {}
 event_reads = 0
 pdf_reads = 0
 
@@ -63,7 +65,8 @@ def get(handler, url, organization, files, png):
     global event_reads, pdf_reads
     path = url.path
     if path == "/control/mobile-stats":
-        handler.reply({"eventReads": event_reads, "pdfReads": pdf_reads, "events": events, "queues": queues})
+        handler.reply({"eventReads": event_reads, "pdfReads": pdf_reads, "events": events, "queues": queues,
+                       "desktopDrafts": desktop_drafts, "speeds": speeds})
     elif path.startswith("/reader/"):
         parts = path.split("/", 3)
         name = unquote(parts[-1])
@@ -88,7 +91,11 @@ def get(handler, url, organization, files, png):
         upload = uploads.get(path.split("/")[3])
         handler.reply(receipt(upload) if upload else {"error": "上传不存在"}, 200 if upload else 404)
     elif path.endswith("/queue"):
-        handler.reply({"items": queues.get(path.split("/")[3], [])})
+        chat = path.split("/")[3]
+        items = list(queues.get(chat, []))
+        if chat in desktop_drafts and parse_qs(url.query).get("desktop") == ["true"]:
+            items.append(desktop_drafts[chat])
+        handler.reply({"items": items})
     elif path.endswith("/state"):
         handler.reply({"available": False})
     elif path == "/api/threads/fixture-organization/approval" and organization.get("noLive"):
@@ -115,7 +122,7 @@ def receipt(upload):
 
 def post(handler, organization, files, png):
     path = urlparse(handler.path).path
-    if not (path.startswith("/api/uploads") or path == "/api/files/read" or path.startswith("/control/mobile") or "/queue" in path or path.endswith("/read") or path.endswith("/approval")):
+    if not (path.startswith("/api/uploads") or path == "/api/files/read" or path.startswith("/control/mobile") or "/queue" in path or path.endswith(("/read", "/approval", "/native-queue", "/speed"))):
         return False
     if path.startswith("/api/") and not handler.authorized():
         return True
@@ -128,7 +135,28 @@ def post(handler, organization, files, png):
     elif path == "/control/mobile-reset":
         events.clear()
         queues.clear()
+        desktop_drafts.clear()
+        speeds.clear()
         handler.reply({"ok": True})
+    elif path == "/control/mobile-draft":
+        desktop_drafts["fixture-task"] = {"requestId":"client-id","chatId":"fixture-task","status":"native","version":0,
+            "prompt":"DESKTOP_DRAFT","options":{},"native":{"id":"submission-id","revision":"first","editable":True}}
+        handler.reply({"ok": True})
+    elif path.endswith("/speed"):
+        speeds[path.split("/")[3]] = data
+        handler.reply({"speed": data["speed"]})
+    elif path.endswith("/native-queue"):
+        chat = path.split("/")[3]
+        draft = desktop_drafts[chat]
+        if data["submissionId"] != draft["native"]["id"] or data["revision"] != draft["native"]["revision"]:
+            handler.reply({"error": "stale"}, 409)
+        else:
+            if data["action"] == "edit":
+                draft["prompt"] = data["prompt"]
+                draft["native"]["revision"] = "edited"
+            elif data["action"] == "cancel":
+                del desktop_drafts[chat]
+            handler.reply({"ok": True})
     elif path == "/api/files/read":
         source = data["path"].replace("\\", "/")
         name = source.rsplit("/", 1)[-1]

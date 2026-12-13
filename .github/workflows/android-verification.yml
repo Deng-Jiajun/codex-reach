@@ -37,10 +37,11 @@ jobs:
           npm ci --no-fund
           npm test
           npm run build
-          New-Item -ItemType Directory -Path artifacts/windows -Force
-          Copy-Item server/target/release/codex-reach-server.exe artifacts/windows/
-          Copy-Item dist artifacts/windows/web -Recurse
+          New-Item -ItemType Directory -Path artifacts/windows/app -Force
+          Copy-Item server/target/release/codex-reach-server.exe artifacts/windows/app/
+          Copy-Item dist artifacts/windows/app/web -Recurse
           Copy-Item README.md artifacts/windows/
+          Copy-Item scripts/start-server.ps1 artifacts/windows/
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: codex-reach-windows-${{ github.run_number }}

@@ -11,6 +11,7 @@ mod outbox;
 mod permissions;
 mod queue;
 mod reader;
+mod runtime;
 mod uploads;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -172,6 +173,7 @@ impl AppState {
         }
         if next_turn_only
             || options.expected_permission.is_some()
+            || options.thinking.as_deref() == Some("persistent")
             || !options.skills.is_empty()
             || !options.attachments.is_empty()
         {
@@ -259,7 +261,10 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiEr
         .call("config/read", json!({"includeLayers":false}))
         .await?;
     Ok(Json(
-        json!({"serverId":state.config.server_id,"version":env!("CARGO_PKG_VERSION"),"desktopConnected":true,"desktopLocale":configuration["config"]["desktop"]["localeOverride"]}),
+        json!({"serverId":state.config.server_id,"version":env!("CARGO_PKG_VERSION"),"desktopConnected":true,
+            "desktopLocale":configuration["config"]["desktop"]["localeOverride"],
+            "desktopVersion":state.app_server.desktop_version,"cliVersion":state.app_server.cli_version().await,
+            "controlConnected":state.ipc().await.is_ok(),"monitorHealthy":state.events.healthy()}),
     ))
 }
 
@@ -291,6 +296,74 @@ async fn models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiEr
         }
     }
     Ok(Json(json!({"models":models})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpeedRequest {
+    model: String,
+    speed: String,
+}
+
+fn supported_speed(model: &Value, speed: &str) -> bool {
+    let tier = match speed {
+        "standard" => return true,
+        "fast" => "priority",
+        "ultrafast" => "ultrafast",
+        _ => return false,
+    };
+    model["serviceTiers"]
+        .as_array()
+        .is_some_and(|tiers| tiers.iter().any(|v| v["id"] == tier))
+}
+
+#[test]
+fn speed_follows_model_service_tiers() {
+    let standard = json!({"serviceTiers":[]});
+    assert!(supported_speed(&standard, "standard"));
+    assert!(!supported_speed(&standard, "fast"));
+    let model = json!({"serviceTiers":[{"id":"priority"}]});
+    assert!(supported_speed(&model, "fast"));
+    assert!(!supported_speed(&model, "ultrafast"));
+    assert!(supported_speed(
+        &json!({"serviceTiers":[{"id":"ultrafast"}]}),
+        "ultrafast"
+    ));
+    assert!(!supported_speed(&model, "priority"));
+}
+
+async fn set_speed(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(input): Json<SpeedRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let catalog = models(State(state.clone())).await?.0;
+    let supported = catalog["models"].as_array().is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry["model"] == input.model && supported_speed(entry, &input.speed))
+    });
+    if !supported {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "模型不支持所选速度".into(),
+        ));
+    }
+    let view = state.runtime(&id, None).await?;
+    if view["model"] != input.model {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "会话模型已变更，请重新打开发送参数".into(),
+        ));
+    }
+    state
+        .tools
+        .call(
+            "set_thread_speed",
+            json!({"hostId":"local","threadId":id,"speed":input.speed}),
+        )
+        .await?;
+    Ok(Json(json!({"speed":input.speed})))
 }
 
 async fn thread_settings(
@@ -842,11 +915,7 @@ async fn live(
     Path(id): Path<String>,
     Query(query): Query<LiveQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let Ok(ipc) = state.ipc().await else {
-        return Ok(Json(json!({"available":false})));
-    };
-    let result = ipc.live(&id, query.after.as_deref()).await?;
-    Ok(Json(result))
+    Ok(Json(state.runtime(&id, query.after.as_deref()).await?))
 }
 
 #[derive(Deserialize)]
@@ -1053,20 +1122,13 @@ async fn main() -> Result<()> {
     }
     ensure!(!config.listen.is_empty(), "至少需要一个监听地址");
     ensure!(!config.api_key.is_empty(), "访问密钥不能为空");
-    let listeners = {
-        let mut listeners = Vec::new();
-        for address in &config.listen {
-            listeners.push(tokio::net::TcpListener::bind(address).await?);
-        }
-        listeners
-    };
     let state = Arc::new(AppState {
         tools: AppTools {
             caller_thread_id: config.caller_thread_id.clone(),
             pipe_path: config.app_tools_pipe.clone(),
         },
         ipc: Mutex::new(None),
-        app_server: app_server::AppServerClient::default(),
+        app_server: app_server::AppServerClient::discover().await?,
         outbox: Outbox::open(&directory.join("outbox.db"))?,
         queue: queue::Queue::open(&directory.join("queue.db"))?,
         events: events::Events::open(&directory.join("events.db"))?,
@@ -1109,6 +1171,7 @@ async fn main() -> Result<()> {
         .route("/threads/{id}/history", get(history))
         .route("/threads/{id}/reference", get(thread_reference))
         .route("/threads/{id}/settings", get(thread_settings))
+        .route("/threads/{id}/speed", post(set_speed))
         .route(
             "/threads/{id}/approval",
             get(approval_settings).post(set_approval),
@@ -1131,6 +1194,7 @@ async fn main() -> Result<()> {
         .route("/threads/{id}/live", get(live))
         .route("/threads/{id}/messages", post(send))
         .route("/threads/{id}/queue", get(queue::list).post(queue::add))
+        .route("/threads/{id}/native-queue", post(queue::change_native))
         .route("/threads/{id}/queue/{request_id}", post(queue::change))
         .route("/requests/{id}", get(receipt))
         .route("/requests/{id}/wake", post(wake_queued))
@@ -1173,14 +1237,30 @@ async fn main() -> Result<()> {
         )
         .route("/setup", get(setup))
         .fallback_service(ServeDir::new(web_directory))
-        .with_state(state);
+        .with_state(Arc::clone(&state));
     let mut servers = tokio::task::JoinSet::new();
-    for listener in listeners {
-        println!("Codex Reach listening on http://{}", listener.local_addr()?);
+    for address in state.config.listen.iter().copied() {
         let service = router
             .clone()
             .into_make_service_with_connect_info::<SocketAddr>();
-        servers.spawn(async move { axum::serve(listener, service).await });
+        servers.spawn(async move {
+            let mut waiting = false;
+            let listener = loop {
+                match tokio::net::TcpListener::bind(address).await {
+                    Ok(listener) => break listener,
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                        if !waiting {
+                            eprintln!("一个监听地址尚未就绪，等待网卡恢复");
+                            waiting = true;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            println!("Codex Reach listening on http://{}", listener.local_addr()?);
+            axum::serve(listener, service).await
+        });
     }
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {},

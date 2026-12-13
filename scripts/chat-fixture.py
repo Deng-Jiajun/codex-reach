@@ -25,14 +25,17 @@ state = {
 
 models = [
     {"model": "fixture-standard", "displayName": "标准验证模型", "isDefault": True,
+     "serviceTiers": [{"id": "priority", "name": "Fast"}, {"id": "ultrafast", "name": "Ultrafast"}],
      "defaultReasoningEffort": "low", "supportedReasoningEfforts": [
          {"reasoningEffort": "low", "description": "低"},
          {"reasoningEffort": "high", "description": "高"},
      ]},
     {"model": "fixture-deep", "displayName": "深度验证模型", "isDefault": False,
+     "serviceTiers": [{"id": "priority", "name": "Fast"}],
      "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
          {"reasoningEffort": "medium", "description": "中"},
          {"reasoningEffort": "xhigh", "description": "较高"},
+         {"reasoningEffort": "persistent", "description": "持续"},
      ]},
 ]
 
@@ -42,6 +45,7 @@ def initial_task_state():
         "requests": {}, "created": None, "createCount": 0,
         "parameterRequests": [], "stopRequests": [], "stopMismatches": 0,
         "task": None, "holdTaskLive": False,
+        "desktopOnly": False,
         "holdInitial": True, "holdOlder": True,
         "initialReads": 0, "olderReads": 0, "loadingLiveReads": 0,
         "loadingRevision": 1,
@@ -343,7 +347,8 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(1)
         with condition:
             if url.path == "/api/status":
-                result = {"serverId": "android-fixture", "version": reach_version, "desktopConnected": True}
+                result = {"serverId": "android-fixture", "version": reach_version, "desktopConnected": True,
+                          "monitorHealthy": True, "desktopVersion": "test", "cliVersion": "test", "controlConnected": True}
             elif url.path == "/api/projects":
                 result = {"projects": [{"id": "fixture-project", "name": "验证项目", "path": "C:\\Example"}]}
             elif url.path == "/api/models":
@@ -485,6 +490,12 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.reply({"error": "Unknown fixture endpoint"}, 404)
                 return
+            if url.path.endswith("/live"):
+                result["control"] = result.get("available", False)
+                if url.path == "/api/threads/fixture-task/live" and task_state["desktopOnly"]:
+                    result["control"] = False
+                    for field in ("turns", "complete", "revision"):
+                        result.pop(field)
             self.reply(result)
 
     def do_POST(self):
@@ -544,7 +555,8 @@ class Handler(BaseHTTPRequestHandler):
                 condition.notify_all()
                 self.reply({"ok": True})
             return
-        if self.path in ("/control/tasks-reset", "/control/release-initial", "/control/release-older", "/control/loading-pulse", "/control/advance-task"):
+        if self.path in ("/control/tasks-reset", "/control/release-initial", "/control/release-older", "/control/loading-pulse", "/control/advance-task",
+                         "/control/desktop-only", "/control/restore-control"):
             with condition:
                 if self.path == "/control/tasks-reset":
                     task_state.clear()
@@ -556,6 +568,13 @@ class Handler(BaseHTTPRequestHandler):
                     task_state["holdOlder"] = False
                 elif self.path == "/control/loading-pulse":
                     task_state["loadingRevision"] += 1
+                elif self.path in ("/control/desktop-only", "/control/restore-control"):
+                    task_state["desktopOnly"] = self.path == "/control/desktop-only"
+                    task = task_state["task"]
+                    if task_state["desktopOnly"]:
+                        task["turns"][-1]["messages"].append({"id": "desktop-only-history", "kind": "assistant",
+                            "text": "DESKTOP_HISTORY_REFRESHED", "phase": "commentary"})
+                    task["revision"] += 1
                 else:
                     task = task_state["task"]
                     task["turns"][-1]["status"] = "completed"

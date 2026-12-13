@@ -67,12 +67,19 @@ public class TaskFlowTest {
             assertEquals("\"NESTED_DRAFT\"", evaluate(webView, "document.querySelector('#new-chat-prompt').value"));
             evaluate(webView, "document.querySelector('#new-chat-project').value='fixture-project'; document.querySelector('#new-chat-project').dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#new-chat-model').value='fixture-deep'; document.querySelector('#new-chat-model').dispatchEvent(new Event('change',{bubbles:true})); null");
             await(webView, "Boolean(document.querySelector('#new-chat-thinking option[value=\"xhigh\"]')) && !document.querySelector('#new-chat-thinking option[value=\"high\"]')");
+            assertEquals("true", evaluate(webView, "Boolean(document.querySelector('#new-chat-thinking option[value=\"persistent\"]'))"));
             evaluate(webView, "document.querySelector('#new-chat-thinking').value='xhigh'; document.querySelector('#new-chat-thinking').dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#new-chat-permission').value='full'; document.querySelector('#new-chat-prompt').value='TASK_CREATE_CHECK'; document.querySelector('#new-chat-prompt').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#create-chat-button').click(); document.querySelector('#create-chat-button').click(); null");
             await(webView, "!document.querySelector('#chat-view').hidden && document.querySelector('#messages').textContent.includes('TASK_CREATED')");
             await(webView, "document.querySelector('#send-button').dataset.action==='stop' && !document.querySelector('#send-button').disabled");
             evaluate(webView, "document.querySelector('#message-input').value='待发送草稿'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); null");
             assertEquals("true", evaluate(webView, "document.querySelector('#send-button').dataset.action==='send' && !document.querySelector('#send-mode-button').hidden && !document.querySelector('#stop-button')"));
             verifyQueueAttachments(webView);
+            control("desktop-only");
+            await(webView, "document.querySelector('#messages').textContent.includes('DESKTOP_HISTORY_REFRESHED') && document.querySelector('#chat-state').dataset.status==='active' && document.querySelector('#send-mode-button').hidden && document.querySelector('#send-button').getAttribute('aria-label')==='排队到下一轮'");
+            evaluate(webView, "document.querySelector('#message-input').value=''; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); null");
+            assertEquals("true", evaluate(webView, "document.querySelector('#send-button').dataset.action==='send' && document.querySelector('#send-button').disabled"));
+            control("restore-control");
+            await(webView, "document.querySelector('#send-button').dataset.action==='stop' && !document.querySelector('#send-button').disabled");
             evaluate(webView, "document.querySelector('#message-input').value=''; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); null");
             assertEquals("true", evaluate(webView, "document.querySelector('#send-button').dataset.action==='stop' && document.querySelector('#send-mode-button').hidden && getComputedStyle(document.querySelector('#chat-state'),'::before').animationName==='refresh-spin'"));
             JSONObject creation = stats().getJSONObject("created");
@@ -97,6 +104,14 @@ public class TaskFlowTest {
 
             evaluate(webView, "document.querySelector('#parameters-button').click(); null");
             await(webView, "document.querySelector('#options-dialog').getBoundingClientRect().height>0 && !document.querySelector('#save-options').disabled && Boolean(document.querySelector('#options-model option[value=\"fixture-standard\"]'))");
+            assertEquals("true", evaluate(webView, "Boolean(document.querySelector('#options-speed option[value=\"fast\"]')) && !document.querySelector('#options-speed option[value=\"ultrafast\"]')"));
+            evaluate(webView, "document.querySelector('#options-speed').value='fast'; document.querySelector('#options-form').requestSubmit(); null");
+            await(webView, "!document.querySelector('#options-dialog').open");
+            JSONObject speed = new JSONObject(request("/control/mobile-stats", "GET")).getJSONObject("speeds").getJSONObject("fixture-task");
+            assertEquals("fast", speed.getString("speed"));
+            assertEquals("fixture-deep", speed.getString("model"));
+            evaluate(webView, "document.querySelector('#parameters-button').click(); null");
+            await(webView, "document.querySelector('#options-dialog').open && !document.querySelector('#save-options').disabled && document.querySelector('#options-speed').value===''");
             evaluate(webView, "document.querySelector('#options-model').value='fixture-standard'; document.querySelector('#options-model').dispatchEvent(new Event('change',{bubbles:true})); null");
             await(webView, "Boolean(document.querySelector('#options-thinking option[value=\"high\"]')) && !document.querySelector('#options-thinking option[value=\"xhigh\"]')");
             evaluate(webView, "document.querySelector('#options-thinking').value='high'; document.querySelector('#options-thinking').dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#options-form').requestSubmit(); null");
@@ -110,6 +125,14 @@ public class TaskFlowTest {
             assertEquals("fixture-standard", parameters.getString("model"));
             assertEquals("high", parameters.getString("thinking"));
             assertEquals("TASK_PARAMETER_CHECK", parameters.getString("prompt"));
+
+            control("mobile-draft");
+            evaluate(webView, "document.querySelector('#chat-menu-button').click(); [...document.querySelectorAll('.menu-dialog[open] button')].find(b=>b.textContent.includes('待发队列')).click(); null");
+            await(webView, "document.querySelector('.queue-excerpt')?.textContent==='DESKTOP_DRAFT'");
+            evaluate(webView, "(()=>{document.querySelector('.queue-actions button').click(); const box=document.querySelector('dialog[open] form textarea'); box.value='DESKTOP_EDITED'; box.form.requestSubmit(); return null})()");
+            await(webView, "document.querySelector('.queue-excerpt')?.textContent==='DESKTOP_EDITED'");
+            assertEquals("DESKTOP_EDITED", new JSONObject(request("/control/mobile-stats","GET")).getJSONObject("desktopDrafts").getJSONObject("fixture-task").getString("prompt"));
+            evaluate(webView, "document.querySelector('dialog[open] .dialog-close').click(); null");
 
             InstrumentationRegistry.getInstrumentation().getUiAutomation().waitForIdle(500, 10_000);
             File screenshot = new File(InstrumentationRegistry.getInstrumentation().getTargetContext().getExternalFilesDir(null), "verification-task-flow.png");

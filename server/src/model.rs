@@ -358,6 +358,17 @@ pub(crate) fn message(item: &Value) -> Option<Message> {
                 text(item, "status")
             ),
         ),
+        "webSearch" => {
+            let query = text(item, "query");
+            (
+                "tool",
+                if query.is_empty() {
+                    "网页搜索".to_owned()
+                } else {
+                    format!("网页搜索 · {query}")
+                },
+            )
+        }
         "fileChange" => ("tool", "文件变更".to_owned()),
         "functionCallOutput" if !image_attachments.is_empty() => ("tool", String::new()),
         _ => return None,
@@ -866,6 +877,16 @@ pub fn stream_view(state: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn web_search_keeps_query_in_tool_history() {
+        let msg = super::message(
+            &serde_json::json!({"id":"search","type":"webSearch","query":"sample query"}),
+        )
+        .unwrap();
+        assert_eq!(msg.kind, "tool");
+        assert_eq!(msg.text, "网页搜索 · sample query");
+    }
+
     use super::*;
 
     #[test]

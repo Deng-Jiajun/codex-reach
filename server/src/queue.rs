@@ -1,11 +1,12 @@
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     path::Path as FilePath,
@@ -176,11 +177,148 @@ pub struct Change {
     options: Option<TurnOptions>,
 }
 
+#[derive(Deserialize)]
+pub struct QueueQuery {
+    #[serde(default)]
+    desktop: bool,
+}
+
 pub async fn list(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(query): Query<QueueQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(json!({"items":state.queue.list(Some(&id))?})))
+    let local = state.queue.list(Some(&id))?;
+    let mut items: Vec<Value> = local.iter().map(|item| json!(item)).collect();
+    if !query.desktop {
+        return Ok(Json(json!({"items":items})));
+    }
+    match desktop_queue(&state, &id, &local).await {
+        Ok(rows) => items.extend(rows),
+        Err(_) => {
+            return Ok(Json(
+                json!({"items":items,"desktopError":"暂时无法读取桌面队列，以下仅显示 Reach 消息"}),
+            ));
+        }
+    }
+    Ok(Json(json!({"items":items})))
+}
+
+async fn desktop_queue(state: &AppState, id: &str, local: &[Item]) -> Result<Vec<Value>> {
+    let mut items = Vec::new();
+    for row in state.native_items(id).await? {
+        let client_id = row["clientUserMessageId"]
+            .as_str()
+            .context("桌面消息缺少标识")?;
+        // Reach tracks its own submissions by client message ID until the history confirms delivery.
+        if local.iter().any(|item| item.request_id == client_id)
+            || state.outbox.get(client_id)?.is_some()
+        {
+            continue;
+        }
+        items.push(native_item(id, &row)?);
+    }
+    Ok(items)
+}
+
+fn native_item(chat: &str, row: &Value) -> Result<Value> {
+    let id = row["id"].as_str().context("缺少桌面队列项标识")?;
+    let input = row["input"].as_array().context("桌面队列内容无效")?;
+    let prompt = input
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Editing a text-only draft must never drop a file or invalidate a mention's offsets.
+    let editable = input.len() == 1
+        && input[0]["type"] == "text"
+        && input[0]["text"].is_string()
+        && ["text_elements", "textElements"].iter().all(|key| {
+            input[0][*key].is_null() || input[0][*key].as_array().is_some_and(Vec::is_empty)
+        })
+        && !prompt.contains("<response-annotations>");
+    let revision = format!("{:x}", Sha256::digest(serde_json::to_vec(row)?));
+    Ok(
+        json!({"requestId":row["clientUserMessageId"],"chatId":chat,"prompt":prompt,"options":{},
+        "status":"native","version":0,"native":{"id":id,"revision":revision,"editable":editable}}),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeChange {
+    action: String,
+    submission_id: String,
+    revision: String,
+    prompt: Option<String>,
+}
+
+pub async fn change_native(
+    State(state): State<Arc<AppState>>,
+    Path(chat): Path<String>,
+    Json(change): Json<NativeChange>,
+) -> Result<Json<Value>, ApiError> {
+    let gate = state
+        .send_locks
+        .lock()
+        .await
+        .entry(chat.clone())
+        .or_default()
+        .clone();
+    let _guard = gate.lock().await;
+    let conflict = || {
+        ApiError(
+            axum::http::StatusCode::CONFLICT,
+            "桌面队列项已变化，请刷新后重试".into(),
+        )
+    };
+    let row = state
+        .native_items(&chat)
+        .await?
+        .into_iter()
+        .find(|row| row["id"] == change.submission_id)
+        .ok_or_else(conflict)?;
+    let item = native_item(&chat, &row)?;
+    let client_id = row["clientUserMessageId"]
+        .as_str()
+        .context("桌面消息缺少标识")?;
+    if item["native"]["revision"] != change.revision
+        || state.outbox.get(client_id)?.is_some()
+        || state
+            .queue
+            .list(Some(&chat))?
+            .iter()
+            .any(|local| local.request_id == client_id)
+    {
+        return Err(conflict());
+    }
+    let mut params = json!({"threadId":chat,"queuedSubmissionId":change.submission_id});
+    match change.action.as_str() {
+        "cancel" => {
+            state.app_server.call("thread/queue/delete", params).await?;
+        }
+        "edit"
+            if item["native"]["editable"] == true
+                && change
+                    .prompt
+                    .as_deref()
+                    .is_some_and(|v| !v.trim().is_empty()) =>
+        {
+            params["input"] = row["input"].clone();
+            params["input"][0]["text"] = json!(change.prompt);
+            let ack = state.app_server.call("thread/queue/update", params).await?;
+            if ack["queuedSubmission"]["id"] != change.submission_id {
+                return Err(conflict());
+            }
+        }
+        _ => {
+            return Err(ApiError(
+                axum::http::StatusCode::BAD_REQUEST,
+                "只能编辑桌面队列中的纯文本消息".into(),
+            ));
+        }
+    }
+    Ok(Json(json!({"ok":true})))
 }
 
 pub async fn add(
@@ -249,11 +387,11 @@ pub async fn run(state: Arc<AppState>) {
                 if item.status != "queued" {
                     continue;
                 }
-                if let Ok(ipc) = state.ipc().await
-                    && let Ok(view) = ipc.live(&item.chat_id, None).await
-                    && view["available"] == true
-                    && (view["status"] != "idle" || view["waiting"] == true)
-                {
+                // Keep waiting items editable until the actual desktop is idle.
+                let Ok(view) = state.runtime(&item.chat_id, None).await else {
+                    continue;
+                };
+                if !crate::runtime::can_dispatch(&view) {
                     continue;
                 }
                 if state.queue.claim(&item).ok() != Some(true) {
@@ -295,6 +433,32 @@ pub async fn run(state: Arc<AppState>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_edits_preserve_submission_identity_and_protect_structured_input() {
+        let mut item = json!({"id":"desktop","clientUserMessageId":"message",
+            "input":[{"type":"text","text":"hello","text_elements":[]}]});
+        let before = native_item("chat", &item).unwrap();
+        assert_eq!(before["requestId"], "message");
+        assert_eq!(before["native"]["id"], "desktop");
+        assert_eq!(before["native"]["editable"], true);
+        item["input"][0]["text"] = json!("changed");
+        assert_ne!(
+            before["native"]["revision"],
+            native_item("chat", &item).unwrap()["native"]["revision"]
+        );
+        item["input"][0]["text_elements"] = json!([{"placeholder":"@file"}]);
+        assert_eq!(
+            native_item("chat", &item).unwrap()["native"]["editable"],
+            false
+        );
+        item["input"] =
+            json!([{"type":"localImage","path":"photo.png"},{"type":"text","text":"photo"}]);
+        assert_eq!(
+            native_item("chat", &item).unwrap()["native"]["editable"],
+            false
+        );
+    }
+
     use super::*;
     #[test]
     fn queue_retries_edits_and_claims_keep_one_delivery() {

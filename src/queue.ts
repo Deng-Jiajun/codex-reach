@@ -7,7 +7,7 @@ import { annotationPrompt, openAnnotation, renderAnnotations } from './chat-acti
 import { populateParameters, selectedParameters, updateThinking } from './task-options';
 import { uploadCount } from './uploads';
 
-export type QueueItem = { requestId: string; chatId: string; prompt: string; options: TurnOptions; status: string; error?: string; version: number };
+export type QueueItem = { requestId: string; chatId: string; prompt: string; options: TurnOptions; status: string; error?: string; version: number; native?: { id: string; revision: string; editable: boolean } };
 const labels: Record<string, string> = { queued: '等待投递', sending: '投递中', desktopQueued: '已进入桌面队列', accepted: '已接收', unknown: '结果待确认', failed: '投递失败', cancelled: '已取消' };
 
 export function queuePrompt(prompt: string): { text: string; annotations: ResponseAnnotation[] } {
@@ -32,16 +32,40 @@ export function openQueue(client: ReachClient, chatId: string, cwd: string, chan
       signature = ''; await refresh(); changed();
     } catch (error) { status.textContent = String(error); }
   }
+  async function changeDesktop(item: QueueItem, action: 'edit' | 'cancel', prompt?: string): Promise<void> {
+    if (!item.native) return;
+    await client.request(`/threads/${encodeURIComponent(chatId)}/native-queue`, 'POST', {
+      action, submissionId: item.native.id, revision: item.native.revision, prompt,
+    });
+    signature = ''; await refresh(); changed();
+  }
+  function editDesktop(item: QueueItem): void {
+    const editor = document.createElement('dialog');
+    editor.className = 'task-dialog';
+    editor.innerHTML = '<div class="dialog-header"><button type="button" class="quiet">返回</button><h2>桌面待发消息</h2></div><form><label>消息<textarea rows="6" required></textarea></label><p class="form-error" role="alert"></p><button type="submit" class="primary">保存到桌面队列</button></form>';
+    const input = editor.querySelector('textarea')!;
+    input.value = item.prompt;
+    editor.querySelector('button')!.onclick = () => editor.close();
+    editor.querySelector('form')!.onsubmit = async event => {
+      event.preventDefault();
+      const save = editor.querySelector<HTMLButtonElement>('[type=submit]')!;
+      save.disabled = true;
+      try { await changeDesktop(item, 'edit', input.value); editor.close(); }
+      catch (error) { editor.querySelector('p')!.textContent = String(error); save.disabled = false; }
+    };
+    editor.onclose = () => editor.remove();
+    document.body.append(editor); showDialog(editor);
+  }
   async function refresh(): Promise<void> {
     clearTimeout(timer);
     try {
-      const result = await client.request<{ items: QueueItem[] }>(`/threads/${encodeURIComponent(chatId)}/queue`);
+      const result = await client.request<{ items: QueueItem[]; desktopError?: string }>(`/threads/${encodeURIComponent(chatId)}/queue?desktop=true`);
       if (!dialog.open) return;
-      const next = JSON.stringify(result.items);
+      const next = JSON.stringify(result);
       if (next !== signature) {
         signature = next; list.replaceChildren();
         const visible = result.items.filter(item => item.status !== 'cancelled');
-        status.textContent = visible.length ? '' : '队列为空';
+        status.textContent = result.desktopError ?? (visible.length ? '' : '队列为空');
         for (const item of visible) {
           const row = document.createElement('section'); row.className = 'queue-item';
           const label = document.createElement('strong'); label.textContent = labels[item.status] ?? item.status;
@@ -54,7 +78,16 @@ export function openQueue(client: ReachClient, chatId: string, cwd: string, chan
             const button = document.createElement('button'); button.type = 'button'; button.className = 'quiet'; button.textContent = label;
             button.addEventListener('click', callback); controls.append(button);
           }
-          button(['queued', 'failed'].includes(item.status) ? '查看／编辑' : '查看内容', () => openQueueEditor(client, item, cwd, () => { signature = ''; void refresh(); changed(); }));
+          if (item.native) {
+            label.textContent = '桌面待发';
+            if (item.native.editable) button('编辑', () => editDesktop(item));
+            else detail.textContent = '含附件或引用，请在电脑端编辑';
+            button('取消', () => {
+              if (confirm('确认从电脑的待发队列中移除这条消息？')) {
+                void changeDesktop(item, 'cancel').catch(error => { status.textContent = String(error); });
+              }
+            });
+          } else button(['queued', 'failed'].includes(item.status) ? '查看／编辑' : '查看内容', () => openQueueEditor(client, item, cwd, () => { signature = ''; void refresh(); changed(); }));
           if (['queued', 'failed'].includes(item.status)) button('取消', () => void action(item, 'cancel'));
           if (item.status === 'desktopQueued') button('再次唤醒桌面', () => void action(item, 'wake'));
           if (item.status === 'unknown') {

@@ -56,7 +56,9 @@ public class ChatFlowTest {
                 evaluate(webView, "document.querySelector('[data-thread-id=\"fixture-chat\"]').click(); null");
                 await(webView, "document.querySelector('#messages').textContent.includes('连接已准备就绪')");
                 assertEquals("true", evaluate(webView, "document.querySelector('#chat-title').textContent==='连接与缓存验证' && document.querySelector('.app-header').hidden"));
-                evaluate(webView, "document.querySelector('#message-input').value='请验证消息收发'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#message-form').requestSubmit(); null");
+                evaluate(webView, "document.querySelector('#message-input').value='请验证消息收发'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); null");
+                await(webView, "document.querySelector('#send-button').dataset.action==='send' && !document.querySelector('#send-button').disabled");
+                evaluate(webView, "document.querySelector('#message-form').requestSubmit(); null");
                 await(webView, "document.querySelector('#messages').textContent.includes('REACH_CHAT_OK') && document.querySelector('#delivery-note').hidden");
                 assertEquals("true", evaluate(webView, "!window.fixtureScriptExecuted && Boolean(document.querySelector('#messages table')) && Boolean(document.querySelector('#messages pre'))"));
                 evaluate(webView, "document.querySelector('#message-input').value='保留的手机草稿'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); null");

@@ -103,6 +103,15 @@ impl AppState {
     }
 
     pub async fn is_native_queued(&self, chat: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .native_items(chat)
+            .await?
+            .iter()
+            .any(|row| row["clientUserMessageId"] == id))
+    }
+
+    pub async fn native_items(&self, chat: &str) -> Result<Vec<Value>> {
+        let mut rows = Vec::new();
         let mut cursor = Value::Null;
         loop {
             let page = self
@@ -112,17 +121,16 @@ impl AppState {
                     json!({"threadId":chat,"cursor":cursor,"limit":25}),
                 )
                 .await?;
-            if page["data"]
-                .as_array()
-                .context("队列缺少数据")?
-                .iter()
-                .any(|row| row["clientUserMessageId"] == id)
-            {
-                return Ok(true);
-            }
+            rows.extend(
+                page["data"]
+                    .as_array()
+                    .context("队列缺少数据")?
+                    .iter()
+                    .cloned(),
+            );
             let next = &page["nextCursor"];
             if next.is_null() {
-                return Ok(false);
+                return Ok(rows);
             }
             ensure!(next != &cursor, "队列分页游标没有前进");
             cursor = next.clone();

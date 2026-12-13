@@ -1,6 +1,10 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::{process::Stdio, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -10,12 +14,49 @@ use tokio::{
 
 use crate::model;
 
-#[derive(Default)]
 pub struct AppServerClient {
     session: Mutex<Option<AppServer>>,
+    executable: PathBuf,
+    pub desktop_version: Option<String>,
 }
 
 impl AppServerClient {
+    pub async fn discover() -> Result<Self> {
+        // The independently installed CLI on PATH may have a different model catalog.
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $p=Get-AppxPackage -Name OpenAI.Codex; if($p){[Console]::WriteLine($p.Version); [Console]::WriteLine($p.InstallLocation)}"#])
+            .creation_flags(0x08000000)
+            .output().await.context("无法查询本机 Codex 桌面安装包")?;
+        ensure!(output.status.success(), "无法查询本机 Codex 桌面安装包");
+        let text = String::from_utf8(output.stdout)?;
+        let mut lines = text.lines();
+        let desktop_version = lines.next().map(str::to_owned);
+        let executable = if desktop_version.is_some() {
+            let exe = Path::new(lines.next().context("缺少 Codex 桌面安装目录")?)
+                .join("app")
+                .join("resources")
+                .join("codex.exe");
+            ensure!(
+                exe.is_file(),
+                "未找到桌面版附带的 codex.exe，请核对安装版本"
+            );
+            exe
+        } else {
+            // Non-Store deployments use the documented codex command.
+            PathBuf::from("codex")
+        };
+        Ok(Self {
+            session: Mutex::new(None),
+            executable,
+            desktop_version,
+        })
+    }
+
+    pub async fn cli_version(&self) -> Option<String> {
+        self.session.lock().await.as_ref()?.version.clone()
+    }
+
     pub async fn start_empty(
         &self,
         params: Value,
@@ -23,7 +64,7 @@ impl AppServerClient {
         mut settings: Value,
     ) -> Result<(String, Result<()>)> {
         // Release the creation process so the desktop can own the first turn.
-        let mut server = AppServer::start().await?;
+        let mut server = AppServer::start(&self.executable).await?;
         let result = timeout(Duration::from_secs(30), server.call("thread/start", params))
             .await
             .context("创建空对话超时")??;
@@ -96,7 +137,7 @@ impl AppServerClient {
         let mut session = self.session.lock().await;
         let result = timeout(Duration::from_secs(20), async {
             if session.is_none() {
-                *session = Some(AppServer::start().await?);
+                *session = Some(AppServer::start(&self.executable).await?);
             }
             session.as_mut().unwrap().call(method, params).await
         })
@@ -167,6 +208,7 @@ impl AppServerClient {
 }
 
 struct AppServer {
+    version: Option<String>,
     _child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -174,8 +216,8 @@ struct AppServer {
 }
 
 impl AppServer {
-    async fn start() -> Result<Self> {
-        let mut child = Command::new("codex")
+    async fn start(executable: &Path) -> Result<Self> {
+        let mut child = Command::new(executable)
             .args([
                 "-c",
                 "features.local_thread_store_compression=false",
@@ -192,12 +234,13 @@ impl AppServer {
             .spawn()
             .context("无法启动 Codex 数据读取进程，请确认 codex 命令可用")?;
         let mut server = Self {
+            version: None,
             input: child.stdin.take().context("缺少数据读取输入管道")?,
             output: BufReader::new(child.stdout.take().context("缺少数据读取输出管道")?),
             _child: child,
             sequence: 0,
         };
-        server
+        let initialized = server
             .call(
                 "initialize",
                 json!({
@@ -206,6 +249,10 @@ impl AppServer {
                 }),
             )
             .await?;
+        server.version = initialized["userAgent"]
+            .as_str()
+            .and_then(|ua| ua.split_once('/')?.1.split_whitespace().next())
+            .map(str::to_owned);
         server.write(json!({"method":"initialized"})).await?;
         Ok(server)
     }

@@ -176,7 +176,7 @@ pub async fn summary(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let view = state.ipc().await?.live(&id, None).await?;
+    let view = state.runtime(&id, None).await?;
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
     for id in view["waitingTargets"]

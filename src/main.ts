@@ -63,6 +63,7 @@ const newModel = element<HTMLSelectElement>('new-chat-model');
 const newThinking = element<HTMLSelectElement>('new-chat-thinking');
 const optionsModel = element<HTMLSelectElement>('options-model');
 const optionsThinking = element<HTMLSelectElement>('options-thinking');
+const optionsSpeed = element<HTMLSelectElement>('options-speed');
 const scroll = element<HTMLDivElement>('messages-scroll');
 const cache = new ChatCache();
 const renderedMessages = new Map<string, HTMLElement>();
@@ -85,6 +86,8 @@ let locatingSource = false;
 let moreLoading = false;
 let historyRequest = 0;
 let runtimeStatus: string | null = null;
+let canControl = false;
+let runtimeChecked = false;
 let activeTurnId: string | null = null;
 let turnOptions: TurnOptions = {};
 let modelChoices: ModelChoice[] = [];
@@ -184,6 +187,8 @@ function stateLabel(status: string): string {
 
 function clearRuntimeStatus(): void {
   runtimeStatus = null;
+  canControl = false;
+  runtimeChecked = false;
   activeTurnId = null;
   liveWaiting = false;
   editableTurn = null;
@@ -253,6 +258,21 @@ function openSettings(): void {
   urlInput.value = connection?.url ?? '';
   keyInput.value = connection?.key ?? '';
   showView('connection');
+  const details = element('server-details');
+  const current = client;
+  details.hidden = !current;
+  if (!current) return;
+  details.textContent = '正在检查电脑端…';
+  void current.getStatus().then(info => {
+    if (current !== client || currentView !== 'connection') return;
+    details.textContent = [
+      `Reach ${info.version}`, `桌面 ${info.desktopVersion ?? '未知'}`, `CLI ${info.cliVersion ?? '未知'}`,
+      info.controlConnected ? '控制通道已连接' : '控制通道不可用，可查看状态和排队',
+      info.monitorHealthy ? '提醒监控正常' : '提醒监控异常',
+    ].join(' · ');
+  }).catch(error => {
+    if (current === client && currentView === 'connection') details.textContent = errorText(error);
+  });
 }
 
 function closeSettings(): void {
@@ -590,6 +610,9 @@ function openThreadMenu(thread: Thread): void {
     backToInbox();
   });
   action('改动文件', 'file', async () => { openChanges(client!, thread.id, thread.cwd); });
+  if (currentView === 'chat' && selected?.id === thread.id) {
+    action('待发队列', 'queue', async () => { openQueue(client!, thread.id, thread.cwd, () => void refreshQueue()); });
+  }
   if (selected?.id === thread.id) action('在对话中查找', 'search', async () => { openChatSearch(); });
   menu.body.append(document.createElement('hr'));
   action('永久删除', 'trash', async () => { openDeletion(client!, thread, async ids => { await invalidateChats(ids); backToInbox(); }); }).classList.add('danger');
@@ -970,10 +993,25 @@ async function followChat(id: string, token: number): Promise<void> {
         await refreshHistory(id, token);
         if (token !== generation || !selected) return;
       }
-      if (!view.available) {
-        if (!historyError) await refreshHistory(id, token);
-        if (token !== generation) return;
+      if (!view.available || !view.control) {
+        revision = null;
         clearRuntimeStatus();
+        runtimeChecked = true;
+        liveRequests = [];
+        liveModel = view.model ?? '';
+        liveThinking = view.thinking ?? '';
+        if (view.available) {
+          runtimeStatus = view.status ?? null;
+          liveWaiting = Boolean(view.waiting);
+          activeTurnId = view.activeTurnId ?? null;
+        }
+        if (!historyError && !wasDisconnected) await refreshHistory(id, token);
+        if (token !== generation) return;
+        if (view.available) {
+          selected.status = view.status ?? selected.status;
+          previousStatus = selected.status;
+        }
+        void refreshQueue();
         syncing = false;
         settleStopFromRuntime();
         renderChat();
@@ -997,6 +1035,8 @@ async function followChat(id: string, token: number): Promise<void> {
         continue;
       }
       selected.turns = merged;
+      canControl = true;
+      runtimeChecked = true;
       if (runtimeStatus !== view.status) void refreshQueue();
       if (view.title) selected.title = view.title;
       selected.status = view.status ?? selected.status;
@@ -1181,7 +1221,7 @@ function renderMessage(message: Message, key: string, answers: Map<string, strin
     renderAsyncQuestions(questions, message.questions.map((question, index) => {
       const id = JSON.stringify(['request_user_input_async', message.id, index]);
       return { ...question, id, answer: answers.get(id), draft: questionDrafts.find(reply => reply.questionItemId === id)?.answer };
-    }), { disabled: !connected || Boolean(pending) || Boolean(interaction) || Boolean(stopOperation), onSubmit: replies => void submitQuestionReplies(replies) });
+    }), { disabled: !connected || !runtimeChecked || Boolean(pending) || Boolean(interaction) || Boolean(stopOperation), onSubmit: replies => void submitQuestionReplies(replies) });
   } else node.querySelector('.async-questions')?.remove();
   return node;
 }
@@ -1244,18 +1284,18 @@ function renderProcess(group: MessageGroup, turn: Turn, answers: Map<string, str
 function renderSendButton(): void {
   const uploading = Boolean(client && selected && uploadCount(client, storageKey('attachments', selected.id)));
   const hasContent = Boolean(messageInput.value.trim() || selectedFiles.length || selectedSkills.length || selectedThreads.length || selectedAnnotations.length || uploading);
-  const stopping = runtimeStatus === 'active' && !hasContent;
+  const stopping = canControl && runtimeStatus === 'active' && !hasContent;
   sendButton.dataset.action = stopping ? 'stop' : 'send';
   if (stopping) {
     setIcon(sendButton, 'stop', stopOperation ? '正在停止' : '停止任务');
     sendButton.disabled = !connected || !activeTurnId || Boolean(stopOperation);
   } else {
-    const queued = runtimeStatus === 'active' && sendMode === 'queue';
+    const queued = runtimeStatus === 'active' && (!canControl || sendMode === 'queue');
     setIcon(sendButton, queued ? 'queue' : 'send', queued ? '排队到下一轮' : runtimeStatus === 'active' ? '立即追加' : '发送');
-    sendButton.disabled = !connected || Boolean(pending) || Boolean(stopOperation) || Boolean(interaction)
+    sendButton.disabled = !connected || !runtimeChecked || Boolean(pending) || Boolean(stopOperation) || Boolean(interaction)
       || !hasContent || uploading;
   }
-  element('send-mode-button').hidden = runtimeStatus !== 'active' || !hasContent;
+  element('send-mode-button').hidden = !canControl || runtimeStatus !== 'active' || !hasContent;
 }
 
 function renderChat(forceBottom = false): void {
@@ -1343,7 +1383,9 @@ function renderChat(forceBottom = false): void {
     onSubmit: (request, response) => void submitResponse(request, response), onResolve: () => { clearInteraction(); renderChat(); },
   });
   const activity = element('activity');
-  activity.textContent = runtimeStatus === null && liveRequests.length ? '等待电脑端重新同步请求…' : liveWaiting ? '等待处理请求' : '正在处理…';
+  activity.textContent = runtimeStatus === null && liveRequests.length ? '等待电脑端重新同步请求…'
+    : liveWaiting ? (canControl ? '等待处理请求' : '请在电脑端处理待办请求')
+    : canControl ? '正在处理…' : '正在处理 · 发送将排到下一轮';
   activity.hidden = !connected || (!liveWaiting && runtimeStatus !== 'active' && !liveRequests.length);
   renderSendButton();
   const queuedCount = queueItems.filter(item => !['accepted', 'cancelled'].includes(item.status)).length;
@@ -1352,7 +1394,8 @@ function renderChat(forceBottom = false): void {
   element('queue-button').hidden = !queuedCount;
   element('stop-note').hidden = !stopOperation;
   element('stop-status').textContent = stopOperation?.error ?? (stopOperation?.status === 'accepted' ? '已请求停止，正在等待轮次结束…' : '正在确认停止结果…');
-  element('resolve-stop').hidden = stopOperation?.status !== 'unknown' || !activeTurnId;
+  element('resolve-stop').hidden = !['unknown', 'failed'].includes(stopOperation?.status ?? '');
+  element('resolve-stop').textContent = canControl && activeTurnId && activeTurnId === stopOperation?.expectedTurnId ? '重新停止当前轮次' : '已核对，解除等待';
   element('parameters-button').textContent = turnOptions.model ? `${turnOptions.model} · ${turnOptions.thinking}` : [liveModel, liveThinking].filter(Boolean).join(' · ') || '沿用会话参数';
   element<HTMLButtonElement>('parameters-button').disabled = !connected || Boolean(pending);
   element<HTMLButtonElement>('files-button').disabled = !connected || Boolean(pending) || Boolean(interaction);
@@ -1400,9 +1443,9 @@ function renderChat(forceBottom = false): void {
     }
   });
   renderSelectedSkills();
-  element('interaction-note').hidden = !interaction || interaction.kind !== 'edit';
-  element('interaction-status').textContent = interaction?.error ?? '正在确认编辑结果…';
-  element('resolve-interaction').hidden = interaction?.status !== 'unknown';
+  element('interaction-note').hidden = !interaction || (interaction.kind === 'respond' && canControl);
+  element('interaction-status').textContent = interaction?.error ?? (interaction?.kind === 'respond' ? '正在确认答复结果…' : '正在确认编辑结果…');
+  element('resolve-interaction').hidden = !['unknown','failed'].includes(interaction?.status ?? '');
   element<HTMLButtonElement>('submit-edit').disabled = Boolean(interaction) || !connected || runtimeStatus === 'active' || Boolean(editing?.blockedReason);
   element('delivery-note').hidden = !pending;
   element('delivery-text').textContent = pending?.status === 'queued' ? (pending.error || '已排队，正在等待桌面接收') : pending?.status === 'failed' ? pending.error || '尚未发送，草稿已保留。' : pending?.status === 'unknown' ? pending.error || '投递结果待确认，请先查看聊天记录。草稿已保留。' : '正在确认投递结果…';
@@ -1504,7 +1547,7 @@ async function checkReceipt(token: number): Promise<void> {
       selectedAnnotations = selectedAnnotations.filter(annotation => !sent.has(JSON.stringify(annotation)));
       localStorage.setItem(storageKey('annotations', chatId), JSON.stringify(selectedAnnotations));
     }
-    if (request.questionReplies?.length) {
+    if (request.questionReplies?.length && !request.queued) {
       const answered = new Map(questionReplies.map(reply => [reply.questionItemId, reply]));
       for (const reply of request.questionReplies) answered.set(reply.questionItemId, reply);
       questionReplies = [...answered.values()];
@@ -1531,7 +1574,7 @@ async function refreshQueue(): Promise<void> {
   if (!selected || !client) return;
   const id = selected.id; const token = generation;
   try {
-    const result = await client.request<{ items: QueueItem[] }>(`/threads/${encodeURIComponent(id)}/queue`);
+    const result = await client.request<{ items: QueueItem[] }>(`/threads/${encodeURIComponent(id)}/queue?desktop=true`);
     if (token !== generation || selected?.id !== id) return;
     queueItems = result.items; renderChat();
   } catch { /* The queue panel provides its own actionable connection feedback. */ }
@@ -1571,7 +1614,7 @@ async function sendMessage(): Promise<void> {
   if (sendButton.disabled) return;
   if (sendButton.dataset.action === 'stop') { await stopTask(); return; }
   if (client && selected && uploadCount(client, storageKey('attachments', selected.id))) return;
-  await sendPrompt(messageInput.value, { ...turnOptions, skills: selectedSkills.map(({ name, path }) => ({ name, path })), attachments: selectedFiles, threadRefs: selectedThreads }, undefined, selectedAnnotations, runtimeStatus === 'active' && sendMode === 'queue');
+  await sendPrompt(messageInput.value, { ...turnOptions, skills: selectedSkills.map(({ name, path }) => ({ name, path })), attachments: selectedFiles, threadRefs: selectedThreads }, undefined, selectedAnnotations, runtimeStatus === 'active' && (!canControl || sendMode === 'queue'));
 }
 
 async function submitQuestionReplies(replies: QuestionReply[]): Promise<void> {
@@ -1585,10 +1628,11 @@ async function submitQuestionReplies(replies: QuestionReply[]): Promise<void> {
 }
 
 async function sendPrompt(prompt: string, options: TurnOptions, replies?: QuestionReply[], annotations: ResponseAnnotation[] = [], queued = false): Promise<void> {
-  if (!selected || !client || !connected || pending || stopOperation || interaction || (!prompt.trim() && !options.attachments?.length && !options.skills?.length && !options.threadRefs?.length && !annotations.length)) return;
+  if (!selected || !client || !connected || !runtimeChecked || pending || stopOperation || interaction || (!prompt.trim() && !options.attachments?.length && !options.skills?.length && !options.threadRefs?.length && !annotations.length)) return;
   const id = selected.id;
   const token = generation;
-  if (!queued && runtimeStatus === 'active' && activeTurnId) options = { ...options, steerTurnId: activeTurnId };
+  if (!canControl && runtimeStatus === 'active') queued = true;
+  if (!queued && canControl && runtimeStatus === 'active' && activeTurnId) options = { ...options, steerTurnId: activeTurnId };
   const request = { requestId: crypto.randomUUID(), prompt, options, questionReplies: replies, annotations: [...annotations], queued };
   inform();
   pending = request;
@@ -1825,6 +1869,26 @@ async function openParameters(draft = turnOptions): Promise<void> {
   const current = () => request === dialogRequest && client === optionsClient && selected?.id === id;
   modelChoices = client.cachedModels();
   const hasLiveSettings = runtimeStatus !== null && liveModel && liveThinking;
+  element('control-note').hidden = canControl;
+  optionsSpeed.replaceChildren();
+  element('speed-field').hidden = element('speed-note').hidden = true;
+  optionsSpeed.dataset.model = '';
+  function showSpeeds(model: string): void {
+    const current = modelChoices.find(m => m.model === model);
+    if (!current) return;
+    const previous = optionsSpeed.dataset.model === model ? optionsSpeed.value : '';
+    optionsSpeed.replaceChildren(new Option('保持当前速度', ''), new Option('标准', 'standard'));
+    for (const tier of current.serviceTiers ?? []) {
+      if (tier.id === 'priority') optionsSpeed.add(new Option('快速 · Fast', 'fast'));
+      if (tier.id === 'ultrafast') optionsSpeed.add(new Option('极速 · Ultrafast', 'ultrafast'));
+    }
+    optionsSpeed.dataset.model = model;
+    optionsSpeed.value = previous;
+    if (optionsSpeed.selectedIndex < 0) optionsSpeed.selectedIndex = 0;
+    element('speed-field').hidden = element('speed-note').hidden = optionsSpeed.options.length <= 2;
+  }
+  let currentModel = hasLiveSettings ? liveModel : '';
+  showSpeeds(currentModel);
   element('options-current').textContent = hasLiveSettings ? `当前会话使用 ${liveModel} · ${liveThinking}` : '正在读取会话参数…';
   showFormError('options-error');
   populateParameters(optionsModel, optionsThinking, modelChoices, draft, '沿用会话设置');
@@ -1878,6 +1942,8 @@ async function openParameters(draft = turnOptions): Promise<void> {
   // Loaded sessions already provide these settings in their live snapshot
   if (!hasLiveSettings) void optionsClient.request<TurnOptions>(`/threads/${encodeURIComponent(id)}/settings`).then(settings => {
     if (!current() || (runtimeStatus !== null && liveModel && liveThinking)) return;
+    currentModel = settings.model ?? '';
+    showSpeeds(currentModel);
     element('options-current').textContent = settings.model ? `当前会话使用 ${settings.model}${settings.thinking ? ` · ${settings.thinking}` : ''}` : '当前会话沿用 Codex 默认设置';
   }).catch(error => {
     if (current() && !(runtimeStatus !== null && liveModel && liveThinking)) element('options-current').textContent = `当前会话参数读取失败。${errorText(error)}`;
@@ -1888,6 +1954,7 @@ async function openParameters(draft = turnOptions): Promise<void> {
     const options = modelChoices.length ? selectedParameters(optionsModel, optionsThinking) : draft;
     modelChoices = models;
     populateParameters(optionsModel, optionsThinking, modelChoices, options, '沿用会话设置');
+    showSpeeds(liveModel || currentModel);
     optionsModel.disabled = false;
     element<HTMLButtonElement>('save-options').disabled = false;
   } catch (error) {
@@ -1937,7 +2004,7 @@ async function checkStopReceipt(token: number): Promise<void> {
 }
 
 async function stopTask(): Promise<void> {
-  if (!client || !selected || !activeTurnId || runtimeStatus !== 'active' || stopOperation) return;
+  if (!client || !selected || !canControl || !activeTurnId || runtimeStatus !== 'active' || stopOperation) return;
   const token = generation;
   const id = selected.id;
   inform();
@@ -2066,7 +2133,7 @@ async function checkInteractionReceipt(token: number): Promise<void> {
   try { receipt = await client.request<Receipt>(`/requests/${encodeURIComponent(operation.requestId)}`); }
   catch (error) {
     if (token !== generation || interaction?.requestId !== operation.requestId) return;
-    if (error instanceof ReachError && error.status === 404) operation.status = 'unknown';
+    if (!canControl || (error instanceof ReachError && error.status === 404)) operation.status = 'unknown';
     operation.error = `操作结果待确认。${errorText(error)}`;
     localStorage.setItem(storageKey('interaction', id), JSON.stringify(operation));
     renderChat();
@@ -2076,6 +2143,7 @@ async function checkInteractionReceipt(token: number): Promise<void> {
   operation.status = receipt.status;
   operation.error = receipt.error ?? undefined;
   localStorage.setItem(storageKey('interaction', id), JSON.stringify(operation));
+  if (receipt.status === 'accepted' && operation.kind === 'respond' && !canControl) clearInteraction();
   if (receipt.status === 'accepted' && operation.kind === 'edit') {
     clearInteraction();
     localStorage.removeItem(storageKey('edit-draft', `${id}:${operation.turnId}`));
@@ -2242,6 +2310,26 @@ element('options-form').addEventListener('submit', async event => {
   const request = dialogRequest;
   const options = selectedParameters(optionsModel, optionsThinking);
   const current = () => selected?.id === id && dialogRequest === request;
+  if (options.thinking === 'persistent' && !canControl && (options.model !== liveModel || liveThinking !== 'persistent') && !turnOptions.expectedPermission) {
+    showFormError('options-error', '当前桌面发送工具不支持切换到 Persistent。请在电脑设置后沿用会话参数，或新建对话。');
+    return;
+  }
+  if (optionsSpeed.value && client) {
+    if (options.model && options.model !== optionsSpeed.dataset.model) {
+      showFormError('options-error', '速度仅能调整当前会话模型。请先应用新模型，再调整速度。');
+      return;
+    }
+    const button = element<HTMLButtonElement>('save-options');
+    button.disabled = true;
+    try {
+      await client.request(`/threads/${encodeURIComponent(id)}/speed`, 'POST', { model: optionsSpeed.dataset.model, speed: optionsSpeed.value });
+      if (!current()) return;
+      optionsSpeed.value = '';
+    } catch (error) {
+      if (current()) showFormError('options-error', errorText(error));
+      return;
+    } finally { if (current()) button.disabled = false; }
+  }
   const permissions = element('permission-mode-fields');
   const mode = permissions.querySelector<HTMLInputElement>('input:checked')?.value;
   if (mode && mode !== permissions.dataset.original && client) {
@@ -2260,7 +2348,12 @@ element('options-form').addEventListener('submit', async event => {
   optionsDialog.close();
   renderChat();
 });
-element('resolve-stop').addEventListener('click', () => { clearStopOperation(); void stopTask(); });
+element('resolve-stop').addEventListener('click', () => {
+  const retry = canControl && activeTurnId && activeTurnId === stopOperation?.expectedTurnId;
+  clearStopOperation();
+  if (retry) void stopTask();
+  else renderChat();
+});
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-close-dialog]')) {
   button.addEventListener('click', () => element<HTMLDialogElement>(button.dataset.closeDialog!).close());
 }

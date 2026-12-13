@@ -9,7 +9,10 @@ export class ReachError extends Error {
   constructor(message: string, status: number) { super(message); this.status = status; }
 }
 
-type ServerStatus = Pick<Connection, 'serverId' | 'desktopLocale'> & { version: string };
+type ServerStatus = Pick<Connection, 'serverId' | 'desktopLocale'> & {
+  version: string; desktopVersion: string | null; cliVersion: string | null;
+  controlConnected: boolean; monitorHealthy: boolean;
+};
 
 export class ReachClient {
   private versionChecked = false;
