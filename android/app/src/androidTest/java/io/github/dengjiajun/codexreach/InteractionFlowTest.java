@@ -228,6 +228,7 @@ public class InteractionFlowTest {
     private void verifySkillPersistenceAndEdit(WebView webView) throws Exception {
         await(webView, "document.querySelector('#chat-title').textContent==='审批与问答验证' && document.querySelector('#selected-skills').textContent.includes('interaction-check') && document.querySelectorAll('.async-questions .request-answer').length===2");
         assertEquals("true", evaluate(webView, "document.querySelector('#message-input').value==='SKILL_SEND_CHECK'"));
+        await(webView, "document.querySelector('#send-button').dataset.action==='send' && !document.querySelector('#send-button').disabled");
         evaluate(webView, "document.querySelector('#message-form').requestSubmit(); document.querySelector('#message-form').requestSubmit(); null");
         awaitCount("messageRequests", 3);
         JSONObject send = stats().getJSONArray("messageRequests").getJSONObject(2);
