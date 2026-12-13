@@ -1,10 +1,12 @@
 # Codex Reach 版本记录
 
-## 0.6.12-preview（待打包）
+## 0.6.12-preview
 
 Windows 服务使用桌面版附带的 CLI 读取模型和历史。桌面只提供状态时，手机仍可看进度、收提醒、排队到下一轮。控制恢复后可继续停止、追加和处理审批。发送参数按模型提供速度选择，新建对话支持 `persistent`。待发队列可查看、编辑纯文本或取消桌面草稿。历史记录补充网页搜索。某个监听地址尚未就绪时，其余地址可先提供服务。
 
-Android `versionCode` 为 22，需和 Windows 服务同步升级。本地前端、Rust 测试、Windows Release 构建、双端版本校验和 Android 工程同步通过。已在隔离会话验证首轮参数、原生队列修改与取消、过期修改拒绝以及提醒旧数据保留。签名 APK、模拟器和真机验收待完成。
+Android `versionCode` 为 22，需和 Windows 服务同步升级。37 项前端测试、55 项 Rust 测试、Windows Release 构建、双端版本校验和 14 项 Android 16 模拟器回归通过。已核对原版 APK 签名，验证从 `0.6.11-preview` 覆盖安装、SQLite 数据保留和 16 KB 静态对齐。[0.6.12 构建记录](https://github.com/Deng-Jiajun/codex-reach/actions/runs/49058759030) · [覆盖安装基线](https://github.com/Deng-Jiajun/codex-reach/actions/runs/49056822967)
+
+隔离会话验证了首轮参数、原生队列编辑与取消、过期修改拒绝及提醒旧数据保留。Windows 部署后已核对模型、运行状态、历史、队列和提醒服务。当前桌面仅提供状态读取，控制恢复场景使用合成服务验证。Android 真机验收待完成。
 
 ## 0.6.11-preview
 
