@@ -132,8 +132,11 @@ public class MobileUpgradeTest {
 
     private void verifyVisualization(WebView web) throws Exception {
         String frame = ".visualization iframe";
-        await(web, "Boolean(document.querySelector('.visualization.wide'))");
+        // Cached messages appear before the initial history sync scrolls to the latest turn.
+        await(web, "Boolean(document.querySelector('.visualization.wide')) && document.querySelector('#history-status').hidden");
         evaluate(web, "document.querySelector('.visualization').scrollIntoView({block:'center'});null");
+        await(web, "(()=>{const p=document.querySelector('.visualization').getBoundingClientRect();"
+            + "const s=document.querySelector('#messages-scroll').getBoundingClientRect();return p.top>=s.top && p.bottom<=s.bottom})()");
         await(web, "document.querySelector('.visualization iframe')?.offsetHeight===64");
         assertEquals("true", evaluate(web, "(()=>{const f=document.querySelector('.visualization iframe');"
             + "return f.title==='切换图表' && f.sandbox.value==='allow-scripts' && !f.contentDocument"
