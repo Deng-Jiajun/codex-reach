@@ -4,7 +4,9 @@
 
 手机可以直接操作助手回答中的 `visualize` 图表和界面示例。放大后按系统返回键，可回到原处继续操作。电脑上的 Codex 更新后，如果原程序已被移除，Reach 会在下次读取数据或创建对话前重新定位桌面程序。
 
-Android `versionCode` 为 23，需和 Windows 服务同步升级。
+Android `versionCode` 为 23，需和 Windows 服务同步升级。39 项前端测试、58 项 Rust 测试、Windows Release 构建和双端版本校验通过。Android 16 模拟器通过 14 项回归，包括可视化点击、放大和系统返回后保留状态。已验证从 `0.6.12-preview` 同签名覆盖安装、SQLite 数据保留和 16 KB 静态对齐。[0.6.13 构建记录](https://github.com/Deng-Jiajun/codex-reach/actions/runs/49687752805) · [覆盖安装基线](https://github.com/Deng-Jiajun/codex-reach/actions/runs/49058759030)
+
+用配套 Windows 程序启动隔离服务，在 320 和 393 像素宽的浏览器窗口中验证了交互示例和追加回答后保留状态。另在 393 像素宽的窗口中验证了图表资源加载失败后重试。Android 真机验收待完成。
 
 ## 0.6.12-preview
 
