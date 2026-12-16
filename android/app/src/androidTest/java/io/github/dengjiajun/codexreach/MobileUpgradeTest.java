@@ -83,6 +83,7 @@ public class MobileUpgradeTest {
 
     private void verifyReaders(WebView web) throws Exception {
         openOrganization(web);
+        verifyVisualization(web);
         evaluate(web, "document.querySelector('#message-input').value='READER_DRAFT_RETAINED';document.querySelector('#message-input').dispatchEvent(new Event('input'));[...document.querySelectorAll('.message-content a')].find(link=>link.textContent==='HTML 阅读').click();null");
         ReaderActivity reader = awaitReader("html");
         WebView document = readerWeb(reader);
@@ -127,6 +128,22 @@ public class MobileUpgradeTest {
         ByteArrayOutputStream saved = new ByteArrayOutputStream();
         ReaderPlugin.download("http://10.0.2.2:4320/reader/fixture/image.png", saved);
         assertArrayEquals(android.util.Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQS9nyHwAEEAI26XT+MQAAAABJRU5ErkJggg==", android.util.Base64.DEFAULT), saved.toByteArray());
+    }
+
+    private void verifyVisualization(WebView web) throws Exception {
+        String frame = ".visualization iframe";
+        await(web, "Boolean(document.querySelector('.visualization.wide'))");
+        evaluate(web, "document.querySelector('.visualization').scrollIntoView({block:'center'});null");
+        await(web, "document.querySelector('.visualization iframe')?.offsetHeight===64");
+        assertEquals("true", evaluate(web, "(()=>{const f=document.querySelector('.visualization iframe');"
+            + "return f.title==='切换图表' && f.sandbox.value==='allow-scripts' && !f.contentDocument"
+            + " && !f.closest('.message-content').textContent.includes('visualize')})()"));
+        tapElement(web, frame);
+        await(web, "document.querySelector('.visualization iframe').offsetHeight===128");
+        tapElement(web, ".visualization [aria-label='放大可视化']");
+        await(web, "document.querySelector('.visualization[open] iframe')?.offsetHeight>innerHeight/2");
+        shell("input keyevent KEYCODE_BACK");
+        await(web, "!document.querySelector('.visualization[open]') && document.querySelector('.visualization iframe')?.offsetHeight===128");
     }
 
     private void verifyNotifications(WebView web, ActivityScenario<MainActivity> scenario) throws Exception {

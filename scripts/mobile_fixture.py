@@ -122,7 +122,8 @@ def receipt(upload):
 
 def post(handler, organization, files, png):
     path = urlparse(handler.path).path
-    if not (path.startswith("/api/uploads") or path == "/api/files/read" or path.startswith("/control/mobile") or "/queue" in path or path.endswith(("/read", "/approval", "/native-queue", "/speed"))):
+    if not (path.startswith("/api/uploads") or path in ("/api/files/read", "/api/files/visualization")
+            or path.startswith("/control/mobile") or "/queue" in path or path.endswith(("/read", "/approval", "/native-queue", "/speed"))):
         return False
     if path.startswith("/api/") and not handler.authorized():
         return True
@@ -157,6 +158,12 @@ def post(handler, organization, files, png):
             elif data["action"] == "cancel":
                 del desktop_drafts[chat]
             handler.reply({"ok": True})
+    elif path == "/api/files/visualization":
+        if data != {"path": "C:/Example/chart.html", "root": "C:/Example"}:
+            handler.reply({"error": "可视化引用不匹配"}, 400)
+        else:
+            handler.reply({"style": "button{width:100%;height:64px}",
+                           "body": """<button onclick="this.style.height='128px'">切换</button>"""})
     elif path == "/api/files/read":
         source = data["path"].replace("\\", "/")
         name = source.rsplit("/", 1)[-1]

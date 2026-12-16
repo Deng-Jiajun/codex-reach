@@ -13,6 +13,7 @@ mod queue;
 mod reader;
 mod runtime;
 mod uploads;
+mod visualization;
 
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
@@ -260,10 +261,11 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiEr
         .app_server
         .call("config/read", json!({"includeLayers":false}))
         .await?;
+    let (desktop_version, cli_version) = state.app_server.versions().await;
     Ok(Json(
         json!({"serverId":state.config.server_id,"version":env!("CARGO_PKG_VERSION"),"desktopConnected":true,
             "desktopLocale":configuration["config"]["desktop"]["localeOverride"],
-            "desktopVersion":state.app_server.desktop_version,"cliVersion":state.app_server.cli_version().await,
+            "desktopVersion":desktop_version,"cliVersion":cli_version,
             "controlConnected":state.ipc().await.is_ok(),"monitorHealthy":state.events.healthy()}),
     ))
 }
@@ -1163,6 +1165,7 @@ async fn main() -> Result<()> {
         .route("/files", get(browse_files))
         .route("/files/resolve", post(resolve_files))
         .route("/files/read", post(open_document))
+        .route("/files/visualization", post(visualization::open))
         .route("/uploads", post(start_upload))
         .route("/uploads/{id}", get(upload_status))
         .route("/uploads/{id}/chunk", post(upload_chunk))

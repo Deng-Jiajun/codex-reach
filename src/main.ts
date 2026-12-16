@@ -1118,7 +1118,7 @@ async function showAnnotationSource(annotation: ResponseAnnotation): Promise<voi
   close.addEventListener('click', () => dialog.close());
   const content = document.createElement('div');
   content.className = 'message-content';
-  renderMarkdown(content, source.text, source.requestAnnotations ?? [], client, showAnnotationMarker, selected?.cwd, threadNavigation);
+  renderMarkdown(content, source.text, source.requestAnnotations ?? [], client, showAnnotationMarker, selected?.cwd, threadNavigation, source.kind === 'assistant');
   const header = document.createElement('div'); header.className = 'dialog-header';
   const title = document.createElement('h2'); title.textContent = '引用来源';
   header.append(title, close);
@@ -1200,7 +1200,7 @@ function renderMessage(message: Message, key: string, answers: Map<string, strin
   if (node.dataset.body !== body || node.dataset.annotationKey !== annotationKey) {
     content.hidden = !body.trim();
     if (message.kind === 'user' || message.kind === 'tool') content.textContent = body;
-    else renderMarkdown(content, body, annotations, client, showAnnotationMarker, selected?.cwd, threadNavigation);
+    else renderMarkdown(content, body, annotations, client, showAnnotationMarker, selected?.cwd, threadNavigation, message.kind === 'assistant');
     node.dataset.body = body;
     node.dataset.annotationKey = annotationKey;
   }

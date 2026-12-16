@@ -8,20 +8,24 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
     time::timeout,
 };
 
 use crate::model;
 
 pub struct AppServerClient {
-    session: Mutex<Option<AppServer>>,
-    executable: PathBuf,
-    pub desktop_version: Option<String>,
+    state: Mutex<ClientState>,
 }
 
-impl AppServerClient {
-    pub async fn discover() -> Result<Self> {
+struct ClientState {
+    reader: Option<AppServer>,
+    executable: PathBuf,
+    desktop_version: Option<String>,
+}
+
+impl ClientState {
+    async fn discover() -> Result<Self> {
         // The independently installed CLI on PATH may have a different model catalog.
         let output = Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command",
@@ -47,14 +51,52 @@ impl AppServerClient {
             PathBuf::from("codex")
         };
         Ok(Self {
-            session: Mutex::new(None),
+            reader: None,
             executable,
             desktop_version,
         })
     }
 
-    pub async fn cli_version(&self) -> Option<String> {
-        self.session.lock().await.as_ref()?.version.clone()
+    async fn refresh_if_removed(
+        &mut self,
+        discover: impl AsyncFnOnce() -> Result<Self>,
+    ) -> Result<()> {
+        if self.desktop_version.is_none() || self.executable.is_file() {
+            return Ok(());
+        }
+        // A Store update can remove the old executable while its reader is still running.
+        let updated = discover().await?;
+        ensure!(
+            updated.desktop_version.is_some(),
+            "未找到更新后的 Codex 桌面安装包"
+        );
+        *self = updated;
+        Ok(())
+    }
+}
+
+impl AppServerClient {
+    pub async fn discover() -> Result<Self> {
+        Ok(Self {
+            state: Mutex::new(ClientState::discover().await?),
+        })
+    }
+
+    async fn current(&self) -> Result<MutexGuard<'_, ClientState>> {
+        let mut state = self.state.lock().await;
+        state.refresh_if_removed(ClientState::discover).await?;
+        Ok(state)
+    }
+
+    pub async fn versions(&self) -> (Option<String>, Option<String>) {
+        let state = self.state.lock().await;
+        (
+            state.desktop_version.clone(),
+            state
+                .reader
+                .as_ref()
+                .and_then(|reader| reader.version.clone()),
+        )
     }
 
     pub async fn start_empty(
@@ -64,7 +106,8 @@ impl AppServerClient {
         mut settings: Value,
     ) -> Result<(String, Result<()>)> {
         // Release the creation process so the desktop can own the first turn.
-        let mut server = AppServer::start(&self.executable).await?;
+        let executable = self.current().await?.executable.clone();
+        let mut server = AppServer::start(&executable).await?;
         let result = timeout(Duration::from_secs(30), server.call("thread/start", params))
             .await
             .context("创建空对话超时")??;
@@ -134,18 +177,18 @@ impl AppServerClient {
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let mut session = self.session.lock().await;
+        let mut state = self.current().await?;
         let result = timeout(Duration::from_secs(20), async {
-            if session.is_none() {
-                *session = Some(AppServer::start(&self.executable).await?);
+            if state.reader.is_none() {
+                state.reader = Some(AppServer::start(&state.executable).await?);
             }
-            session.as_mut().unwrap().call(method, params).await
+            state.reader.as_mut().unwrap().call(method, params).await
         })
         .await
         .context("读取 Codex 数据超时")
         .and_then(|result| result);
         if result.is_err() {
-            *session = None;
+            state.reader = None;
         }
         result
     }
@@ -300,5 +343,56 @@ impl AppServer {
                 .cloned()
                 .context("Codex 数据响应缺少结果");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn removed_package_is_rediscovered_once() -> Result<()> {
+        let old_path = std::env::temp_dir().join(format!("reach-old-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&old_path, b"")?;
+        let mut state = ClientState {
+            reader: None,
+            executable: old_path.clone(),
+            desktop_version: Some("old".into()),
+        };
+        let mut lookups = 0;
+        let mut locate = async || {
+            lookups += 1;
+            Ok(ClientState {
+                reader: None,
+                executable: std::env::current_exe()?,
+                desktop_version: Some("new".into()),
+            })
+        };
+        state.refresh_if_removed(&mut locate).await?;
+        assert_eq!(state.executable, old_path);
+        std::fs::remove_file(old_path)?;
+        state.refresh_if_removed(&mut locate).await?;
+        state.refresh_if_removed(&mut locate).await?;
+        assert_eq!(lookups, 1);
+        assert_eq!(state.desktop_version.as_deref(), Some("new"));
+        assert_eq!(state.executable, std::env::current_exe()?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_package_does_not_switch_to_the_path_cli() {
+        let mut state = ClientState {
+            reader: None,
+            executable: std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+            desktop_version: Some("old".into()),
+        };
+        let standalone = ClientState {
+            reader: None,
+            executable: "codex".into(),
+            desktop_version: None,
+        };
+        let result = state.refresh_if_removed(async || Ok(standalone)).await;
+        assert!(result.is_err());
+        assert_eq!(state.desktop_version.as_deref(), Some("old"));
     }
 }

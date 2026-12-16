@@ -301,6 +301,39 @@ h1 { font-size: 25px; line-height: 1.3; }
   .chat-header { gap: 2px; padding: 4px; }
 }
 .answer-image-frame { display: block; margin: 12px 0; min-height: 48px; }
+.answer-visualization { margin: 12px 0; user-select: none; }
+.visualization {
+  display: flex;
+  flex-direction: column;
+  position: static;
+  width: 100%;
+  max-width: 736px;
+  margin: auto;
+  padding: 0;
+  border: 1px solid #dce2d7;
+  border-radius: 12px;
+  color: inherit;
+  background: white;
+  overflow: hidden;
+}
+.visualization.wide { max-width: 1024px; }
+.visualization .dialog-header { flex: none; margin: 0; padding-left: 14px; min-height: 48px; }
+.visualization .dialog-header h2 { font-size: 14px; margin: 0; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.visualization:not([open]) .dialog-close, .visualization[open] button:not(.dialog-close) { display: none; }
+.visualization-status { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 8px 14px; font-size: 13px; color: #526558; }
+.visualization-status button { flex-shrink: 0; }
+.visualization iframe { display: block; width: 100%; border: 0; min-height: 0; }
+.visualization[open] {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  max-height: 100dvh;
+  padding: var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) var(--safe-area-inset-right, env(safe-area-inset-right, 0px)) var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+  border: none;
+  border-radius: 0;
+}
+.visualization[open] iframe { flex: 1; }
+.visualization::backdrop { background: #17251e66; }
 .answer-image { display: block; max-width: 100%; max-height: 65dvh; object-fit: contain; cursor: zoom-in; border-radius: 8px; }
 .image-retry { white-space: normal; text-align: left; min-height: 48px; }
 .annotation-marker { font: inherit; font-size: .8em; color: #376448; border: 1px solid #cbd9cb; background: #edf3eb; border-radius: 6px; padding: 2px 6px; vertical-align: baseline; }

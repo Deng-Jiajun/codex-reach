@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify';
 import { Renderer } from 'marked';
-import { markdown } from './markdown';
+import { answerMarkdown, markdown, type Visualization } from './markdown';
+import { updateAnswer } from './visualization';
 import type { ResponseAnnotation } from './types';
 import type { ReachClient } from './api';
 import { loadImage, openPreview } from './files';
@@ -86,7 +87,8 @@ export async function copyText(text: string, button: HTMLButtonElement): Promise
 }
 
 export function renderMarkdown(container: HTMLElement, body: string, annotations: ResponseAnnotation[],
-  client: ReachClient | null, onAnnotation: (index: number, annotation?: ResponseAnnotation, id?: string) => void, root?: string, navigation?: ThreadNavigation): void {
+  client: ReachClient | null, onAnnotation: (index: number, annotation?: ResponseAnnotation, id?: string) => void, root?: string,
+  navigation?: ThreadNavigation, assistant = false): void {
   const template = document.createElement('template');
   const renderer = new Renderer();
   renderer.code = token => {
@@ -97,7 +99,13 @@ export function renderMarkdown(container: HTMLElement, body: string, annotations
     pre.append(code);
     return pre.outerHTML;
   };
-  template.innerHTML = markdown.parse(body, { async: false, renderer });
+  const visuals = new Map<string, Visualization>();
+  const parser = assistant && body.includes('\uE200visualize\uE202') ? answerMarkdown(visual => {
+    const id = `visual-${crypto.randomUUID()}`;
+    visuals.set(id, visual);
+    return `<div id="${id}"></div>`;
+  }) : markdown;
+  template.innerHTML = parser.parse(body, { async: false, renderer });
   // The desktop renderer concatenates block elements without HTML formatting whitespace.
   const blockSpaces = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
   const formatting: Text[] = [];
@@ -215,5 +223,6 @@ export function renderMarkdown(container: HTMLElement, body: string, annotations
     pre.replaceWith(wrapper);
     wrapper.append(pre, copy);
   }
-  container.replaceChildren(template.content);
+  if (visuals.size) updateAnswer(container, template.content, visuals, client, root);
+  else container.replaceChildren(template.content);
 }

@@ -174,6 +174,8 @@ def initial_organization_state():
                 {"id": "organization-command", "kind": "tool", "text": "rg -n pattern example.cpp\n找到对应处理分支", "phase": None},
                 {"id": "organization-command-2", "kind": "tool", "text": "查看相关函数实现", "phase": None},
                 {"id": "organization-answer", "kind": "assistant", "text": "QUOTE_SOURCE_LINE\n第二行可引用\n\n[HTML 阅读](C:/Example/mobile.html)\n[PDF 阅读](C:/Example/mobile.pdf)", "phase": "final_answer"},
+                {"id": "organization-visual", "kind": "assistant", "phase": "final_answer",
+                 "text": '图表前文\n\n\ue200visualize\ue202{"path":"C:/Example/chart.html","title":"切换图表","mode":"wide"}\ue201\n\n图表后文'},
             ]}],
         }, NAVIGATION_SOURCE: {
             "id": NAVIGATION_SOURCE, "title": "新对话来源验证", "cwd": "C:/Example", "revision": 1,
