@@ -6,6 +6,12 @@
 
 「发送参数」新增按对话开启的提示词预测，默认关闭。生成建议可能消耗额度，点击建议只填入草稿。Android `versionCode` 为 24，需和 Windows 服务同步升级。
 
+42 项前端测试、64 项 Rust 测试、Windows Release 构建和双端版本校验通过。Android 16 模拟器通过 14 项回归，包括缺少实时控制时选择 Persistent、发送选定参数、采纳预测后仍需手动发送。已核对固定签名、从 `0.6.13-preview` 覆盖安装、SQLite 数据保留和 16 KB 静态对齐。[0.6.14 构建记录](https://github.com/Deng-Jiajun/codex-reach/actions/runs/52340321965) · [覆盖安装基线](https://github.com/Deng-Jiajun/codex-reach/actions/runs/49687752805)
+
+Windows 隔离测试使用桌面版附带的 CLI 和回环模拟模型，验证了写入权冲突、旧队列保护、切换后重新打开对话及独立预测。测试中未唤醒真实桌面执行任务。320 和 393 像素宽的浏览器验证了占用后保留草稿、忽略建议、输入时丢弃迟到的预测及刷新去重。实际模型建议质量和 Android 真机操作待验收。
+
+本机已部署配套 Windows 包，本机和 Tailscale 入口均已验证。桌面与 CLI 版本已更新，模型目录、项目、对话状态和提醒监控正常。现有数据保留，Codex App 启动方式未改。
+
 ## 0.6.13-preview
 
 手机可以直接操作助手回答中的 `visualize` 图表和界面示例。放大后按系统返回键，可回到原处继续操作。电脑上的 Codex 更新后，如果原程序已被移除，Reach 会在下次读取数据或创建对话前重新定位桌面程序。
