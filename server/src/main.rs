@@ -9,6 +9,7 @@ mod native_queue;
 mod organization;
 mod outbox;
 mod permissions;
+mod prediction;
 mod queue;
 mod reader;
 mod runtime;
@@ -250,6 +251,7 @@ async fn authorize(State(state): State<Arc<AppState>>, request: Request, next: N
 }
 
 async fn status(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    state.app_server.refresh_package().await?;
     state
         .tools
         .call(
@@ -279,6 +281,11 @@ async fn projects(State(state): State<Arc<AppState>>) -> Result<Json<Value>, Api
 }
 
 async fn models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    state.app_server.refresh_package().await?;
+    Ok(Json(json!({"models":model_catalog(&state).await?})))
+}
+
+async fn model_catalog(state: &AppState) -> Result<Vec<Value>> {
     let mut models = Vec::new();
     let mut cursor = Value::Null;
     loop {
@@ -297,7 +304,7 @@ async fn models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiEr
             break;
         }
     }
-    Ok(Json(json!({"models":models})))
+    Ok(models)
 }
 
 #[derive(Deserialize)]
@@ -1196,6 +1203,7 @@ async fn main() -> Result<()> {
         .route("/threads/{id}/edit", post(edit))
         .route("/threads/{id}/live", get(live))
         .route("/threads/{id}/messages", post(send))
+        .route("/threads/{id}/prediction", post(prediction::suggest))
         .route("/threads/{id}/queue", get(queue::list).post(queue::add))
         .route("/threads/{id}/native-queue", post(queue::change_native))
         .route("/threads/{id}/queue/{request_id}", post(queue::change))

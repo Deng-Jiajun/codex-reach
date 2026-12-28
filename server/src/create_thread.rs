@@ -33,6 +33,18 @@ pub async fn create(
         crate::validate_message(prompt, &input.options)
             .map_err(|err| ApiError(StatusCode::BAD_REQUEST, err.to_string()))?;
     }
+    if input.options.thinking.as_deref() == Some("persistent")
+        && !crate::native_queue::supports_effort(
+            &crate::model_catalog(&state).await?,
+            input.options.model.as_deref().unwrap_or_default(),
+            "persistent",
+        )
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "所选模型不支持 Persistent，请更新模型选项".into(),
+        ));
+    }
     input.options.expected_permission = Some(mode.id.to_owned());
     let options = json!({"projectId":input.project_id,"options":input.options});
     let cwd = match &input.project_id {

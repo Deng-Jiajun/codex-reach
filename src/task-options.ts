@@ -1,5 +1,26 @@
 import type { ModelChoice, TurnOptions } from './types';
 
+export function persistentChoice(models: ModelChoice[], selected: string): ModelChoice | undefined {
+  const choices = models.filter(model => model.supportedReasoningEfforts.some(e => e.reasoningEffort === 'persistent'));
+  return choices.length === 1 ? choices[0] : choices.find(model => model.model === selected);
+}
+
+function showPersistentChoice(model: HTMLSelectElement, thinking: HTMLSelectElement, models: ModelChoice[]): void {
+  const button = document.getElementById(`${model.id}-persistent`);
+  if (!button) return;
+  const choice = persistentChoice(models, model.value);
+  button.hidden = !choice || thinking.value === 'persistent';
+  if (!choice) return;
+  button.textContent = `使用 Persistent · ${choice.displayName}`;
+  button.onclick = () => {
+    if (model.disabled) return;
+    model.value = choice.model;
+    model.dispatchEvent(new Event('change', { bubbles: true }));
+    thinking.value = 'persistent';
+    thinking.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+}
+
 export function updateThinking(
   modelSelect: HTMLSelectElement, thinkingSelect: HTMLSelectElement,
   models: ModelChoice[], requested?: string,
@@ -10,10 +31,11 @@ export function updateThinking(
   thinkingSelect.disabled = !model;
   if (!model) {
     thinkingSelect.add(new Option('沿用设置', ''));
+    showPersistentChoice(modelSelect, thinkingSelect, models);
     return;
   }
   for (const effort of model.supportedReasoningEfforts) {
-    thinkingSelect.add(new Option(effort.reasoningEffort, effort.reasoningEffort));
+    thinkingSelect.add(new Option(effort.reasoningEffort === 'persistent' ? 'Persistent' : effort.reasoningEffort, effort.reasoningEffort));
   }
   const selected = requested ?? model.defaultReasoningEffort;
   if (!model.supportedReasoningEfforts.some(effort => effort.reasoningEffort === selected)) {
@@ -23,6 +45,8 @@ export function updateThinking(
     thinkingSelect.setCustomValidity('该模型不支持此思考深度，请重新选择');
   }
   thinkingSelect.value = selected;
+  showPersistentChoice(modelSelect, thinkingSelect, models);
+  thinkingSelect.onchange = () => showPersistentChoice(modelSelect, thinkingSelect, models);
 }
 
 export function populateParameters(

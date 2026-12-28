@@ -125,6 +125,8 @@ public class TaskFlowTest {
             assertEquals("fixture-standard", parameters.getString("model"));
             assertEquals("high", parameters.getString("thinking"));
             assertEquals("TASK_PARAMETER_CHECK", parameters.getString("prompt"));
+            assertEquals(0, finalStats.getJSONArray("predictionRequests").length());
+            verifyPersistentAndPrediction(webView);
 
             control("mobile-draft");
             evaluate(webView, "document.querySelector('#chat-menu-button').click(); [...document.querySelectorAll('.menu-dialog[open] button')].find(b=>b.textContent.includes('待发队列')).click(); null");
@@ -143,6 +145,35 @@ public class TaskFlowTest {
                 bitmap.recycle();
             }
         }
+    }
+
+    private void verifyPersistentAndPrediction(WebView webView) throws Exception {
+        control("desktop-only");
+        await(webView, "document.querySelector('#messages').textContent.includes('DESKTOP_IDLE_REFRESHED')");
+        evaluate(webView, "document.querySelector('#parameters-button').click(); null");
+        await(webView, "document.querySelector('#options-dialog').open && !document.querySelector('#control-note').hidden && !document.querySelector('#options-model-persistent').hidden");
+        assertEquals("false", evaluate(webView, "document.querySelector('#prediction-enabled').checked"));
+        evaluate(webView, "document.querySelector('#options-model-persistent').click(); document.querySelector('#prediction-enabled').click(); null");
+        assertEquals("true", evaluate(webView, "document.querySelector('#options-model').value==='fixture-deep' && document.querySelector('#options-thinking').value==='persistent'"));
+        evaluate(webView, "document.querySelector('#options-form').requestSubmit(); null");
+        await(webView, "!document.querySelector('#options-dialog').open && document.querySelector('#parameters-button').textContent.includes('persistent')");
+        evaluate(webView, "document.querySelector('#message-input').value='PERSISTENT_CHECK'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#message-form').requestSubmit(); null");
+        await(webView, "!document.querySelector('#prediction').hidden && document.querySelector('#prediction-text').textContent==='补一份验证结果'");
+        JSONObject saved = stats();
+        assertEquals(2, saved.getJSONArray("parameterRequests").length());
+        JSONObject sent = saved.getJSONArray("parameterRequests").getJSONObject(1);
+        assertEquals("fixture-deep", sent.getString("model"));
+        assertEquals("persistent", sent.getString("thinking"));
+        assertEquals("PERSISTENT_CHECK", sent.getString("prompt"));
+        assertEquals(sent.getString("requestId"), saved.getJSONArray("predictionRequests").getJSONObject(0).getString("turnId"));
+        assertEquals("true", evaluate(webView, "document.querySelector('#message-input').value==='' && document.querySelector('#send-button').disabled"));
+        evaluate(webView, "document.querySelector('#accept-prediction').click(); null");
+        await(webView, "document.querySelector('#message-input').value==='补一份验证结果' && document.querySelector('#prediction').hidden && !document.querySelector('#send-button').disabled");
+        evaluate(webView, "document.querySelector('#message-input').value=''; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#message-input').blur(); null");
+        control("restore-control");
+        await(webView, "document.querySelector('#chat-meta').textContent.includes('persistent')");
+        assertEquals(2, stats().getJSONArray("parameterRequests").length());
+        assertEquals(1, stats().getJSONArray("predictionRequests").length());
     }
 
     private void verifyQueueAttachments(WebView webView) throws Exception {

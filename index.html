@@ -98,6 +98,10 @@
             <button id="wake-delivery" class="quiet" type="button" hidden>再次唤醒桌面</button>
             <button id="resolve-delivery" class="quiet" type="button" hidden>已核对，恢复编辑</button>
           </div>
+          <div id="prediction" class="prediction" hidden>
+            <button id="accept-prediction" type="button" class="quiet"><span id="prediction-text"></span><span aria-hidden="true">↙</span></button>
+            <button id="dismiss-prediction" type="button" class="quiet" aria-label="忽略这条预测">×</button>
+          </div>
           <form id="message-form" class="composer">
             <div class="composer-input">
             <label class="sr-only" for="message-input">消息</label>
@@ -146,19 +150,28 @@
           <button id="resolve-create" class="quiet" type="button" hidden>已核对会话列表，恢复编辑</button>
         </form>
       </dialog>
-      <dialog id="new-parameters-dialog" class="task-dialog"><div class="dialog-header"><button type="button" class="quiet" data-close-dialog="new-parameters-dialog">返回</button><h2>首轮参数</h2></div><div class="field-pair"><label>模型<select id="new-chat-model"></select></label><label>思考深度<select id="new-chat-thinking"></select></label></div></dialog>
+      <dialog id="new-parameters-dialog" class="task-dialog">
+        <div class="dialog-header"><button type="button" class="quiet" data-close-dialog="new-parameters-dialog">返回</button><h2>首轮参数</h2></div>
+        <div class="field-pair"><label>模型<select id="new-chat-model"></select></label><label>思考深度<select id="new-chat-thinking"></select></label></div>
+        <button type="button" class="quiet persistent-choice" id="new-chat-model-persistent" hidden></button>
+      </dialog>
       <dialog id="options-dialog" class="task-dialog">
         <div class="dialog-header"><button class="quiet icon-button" type="button" data-close-dialog="options-dialog" aria-label="返回"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button><h2>发送参数</h2></div>
         <form id="options-form">
           <p id="options-current" class="field-note"></p>
           <p id="options-catalog-status" class="field-note" role="status" hidden></p>
           <div class="field-pair"><label>模型<select id="options-model"></select></label><label>思考深度<select id="options-thinking"></select></label></div>
-          <p class="field-note">所选模型和思考深度用于下一轮。</p>
+          <button type="button" class="quiet persistent-choice" id="options-model-persistent" hidden></button>
+          <p class="field-note" id="effort-note">所选模型和思考深度用于下一轮。</p>
           <p id="control-note" class="field-note" hidden>桌面仅提供状态读取。运行中可排队，停止、追加和审批请在电脑操作。</p>
           <label id="speed-field" hidden>当前会话速度<select id="options-speed"></select></label>
           <p class="field-note" id="speed-note" hidden>保存后调整电脑上当前模型的速度。加速可能额外消耗额度。</p>
           <fieldset id="permission-mode-fields" hidden><legend>权限模式</legend><div id="permission-modes"></div></fieldset>
           <p id="permission-status" class="field-note" role="status"></p>
+          <label class="prediction-choice">
+            <input type="checkbox" id="prediction-enabled">
+            <span>为此对话开启提示词预测<small>用最近一轮问答片段单独生成下一句，可能消耗额度。点击建议只填入草稿。</small></span>
+          </label>
           <p id="options-error" class="form-error" role="alert" hidden></p>
           <button id="save-options" class="primary" type="submit">保存</button>
         </form>

@@ -8,6 +8,7 @@ import { mergeHistory, mergeTail, prependHistory } from './sync';
 import { groupMessages, groupProcessMessages, type MessageGroup, type ProcessGroup } from './transcript';
 import type { ThreadNavigation } from './thread-links';
 import { populateParameters, selectedParameters, updateThinking } from './task-options';
+import { matchesAnswer, predictionTarget, type PredictionTarget, type PredictionResult } from './prediction';
 import { renderRequests, renderAsyncQuestions, type PendingRequest } from './requests';
 import { openFilePicker, openAttachmentManager, renderAttachments, type FileAttachment } from './files';
 import { recoverUploads, uploadCount } from './uploads';
@@ -54,6 +55,8 @@ let inboxRefreshing = false;
 const projectFilter = element<HTMLSelectElement>('project-filter');
 const searchInput = element<HTMLInputElement>('thread-search');
 const messageInput = element<HTMLTextAreaElement>('message-input');
+const predictionEnabled = element<HTMLInputElement>('prediction-enabled');
+let prediction: PredictionTarget | null = null;
 const sendButton = element<HTMLButtonElement>('send-button');
 const olderButton = element<HTMLButtonElement>('older-button');
 const newDialog = element<HTMLDialogElement>('new-chat-dialog');
@@ -221,6 +224,7 @@ function renderConnection(): void {
 }
 
 function stopUpdates(): void {
+  dismissPrediction();
   generation += 1;
   clearTimeout(inboxRetryTimer);
   inboxRetryTimer = undefined;
@@ -1281,9 +1285,51 @@ function renderProcess(group: MessageGroup, turn: Turn, answers: Map<string, str
   return node;
 }
 
+function dismissPrediction(): void {
+  prediction = null;
+  element('prediction').hidden = true;
+  element('prediction-text').textContent = '';
+}
+
+function updatePrediction(hasContent: boolean): void {
+  const ready = selected && client && connected && currentView === 'chat' && foreground && !document.hidden
+    && !opening && historyLoaded && !syncing && !historyError && !streamError && runtimeChecked
+    && !hasContent && !messageInput.value && !pending && !liveWaiting && !liveRequests.length
+    && !interaction && !stopOperation && !queueItems.some(item => !['accepted', 'cancelled'].includes(item.status))
+    && localStorage.getItem(storageKey('prediction', selected.id)) === 'on';
+  const target = ready ? predictionTarget(selected?.turns.at(-1), runtimeStatus) : null;
+  if (prediction && target && matchesAnswer(prediction, target)) return;
+  if (prediction) dismissPrediction();
+  if (!target || !selected || !client) return;
+  const key = storageKey('predicted-answer', selected.id);
+  const marker = JSON.stringify(target);
+  if (localStorage.getItem(key) === marker) return;
+  // Remember the attempt before sending. Polling or reopening must never spend twice.
+  localStorage.setItem(key, marker);
+  prediction = target;
+  void client.request<PredictionResult>(`/threads/${encodeURIComponent(selected.id)}/prediction`, 'POST', target).then(result => {
+    if (prediction !== target || !matchesAnswer(target, result) || !result.text || messageInput.value || document.hidden) return;
+    element('prediction-text').textContent = result.text;
+    element('accept-prediction').setAttribute('aria-label', `填入草稿，${result.text}`);
+    element('prediction').hidden = false;
+    if (followLatest) scroll.scrollTop = scroll.scrollHeight;
+  }).catch(error => {
+    if (prediction === target) inform(`暂时无法预测下一句。${errorText(error)}`);
+  });
+}
+
+element('dismiss-prediction').addEventListener('click', dismissPrediction);
+element('accept-prediction').addEventListener('click', () => {
+  if (!prediction || messageInput.value || element('prediction').hidden) return;
+  messageInput.value = element('prediction-text').textContent ?? '';
+  messageInput.dispatchEvent(new Event('input', { bubbles: true }));
+  messageInput.focus({ preventScroll: true });
+});
+
 function renderSendButton(): void {
   const uploading = Boolean(client && selected && uploadCount(client, storageKey('attachments', selected.id)));
   const hasContent = Boolean(messageInput.value.trim() || selectedFiles.length || selectedSkills.length || selectedThreads.length || selectedAnnotations.length || uploading);
+  updatePrediction(hasContent);
   const stopping = canControl && runtimeStatus === 'active' && !hasContent;
   sendButton.dataset.action = stopping ? 'stop' : 'send';
   if (stopping) {
@@ -1860,6 +1906,12 @@ async function pollCreation(): Promise<void> {
   }
 }
 
+function updateEffortNote(): void {
+  element('effort-note').textContent = optionsThinking.value === 'persistent'
+    ? '下一轮使用 Persistent，可持续工作并等待。桌面仍占用对话时，若无法切换会保留消息。'
+    : '所选模型和思考深度用于下一轮。';
+}
+
 async function openParameters(draft = turnOptions): Promise<void> {
   if (!client || !connection || !selected) return;
   const request = ++dialogRequest;
@@ -1869,6 +1921,7 @@ async function openParameters(draft = turnOptions): Promise<void> {
   const current = () => request === dialogRequest && client === optionsClient && selected?.id === id;
   modelChoices = client.cachedModels();
   const hasLiveSettings = runtimeStatus !== null && liveModel && liveThinking;
+  predictionEnabled.checked = localStorage.getItem(storageKey('prediction', id)) === 'on';
   element('control-note').hidden = canControl;
   optionsSpeed.replaceChildren();
   element('speed-field').hidden = element('speed-note').hidden = true;
@@ -1892,6 +1945,7 @@ async function openParameters(draft = turnOptions): Promise<void> {
   element('options-current').textContent = hasLiveSettings ? `当前会话使用 ${liveModel} · ${liveThinking}` : '正在读取会话参数…';
   showFormError('options-error');
   populateParameters(optionsModel, optionsThinking, modelChoices, draft, '沿用会话设置');
+  updateEffortNote();
   optionsModel.disabled = !modelChoices.length;
   element<HTMLButtonElement>('save-options').disabled = !modelChoices.length;
   element('options-catalog-status').hidden = false;
@@ -1954,6 +2008,7 @@ async function openParameters(draft = turnOptions): Promise<void> {
     const options = modelChoices.length ? selectedParameters(optionsModel, optionsThinking) : draft;
     modelChoices = models;
     populateParameters(optionsModel, optionsThinking, modelChoices, options, '沿用会话设置');
+    updateEffortNote();
     showSpeeds(liveModel || currentModel);
     optionsModel.disabled = false;
     element<HTMLButtonElement>('save-options').disabled = false;
@@ -2301,8 +2356,9 @@ element('resolve-interaction').addEventListener('click', () => { clearInteractio
 optionsModel.addEventListener('change', () => {
   optionsModel.setCustomValidity('');
   updateThinking(optionsModel, optionsThinking, modelChoices);
+  updateEffortNote();
 });
-optionsThinking.addEventListener('change', () => optionsThinking.setCustomValidity(''));
+optionsThinking.addEventListener('change', () => { optionsThinking.setCustomValidity(''); updateEffortNote(); });
 element('options-form').addEventListener('submit', async event => {
   event.preventDefault();
   if (!selected || selected.id !== optionsChatId) return;
@@ -2310,10 +2366,6 @@ element('options-form').addEventListener('submit', async event => {
   const request = dialogRequest;
   const options = selectedParameters(optionsModel, optionsThinking);
   const current = () => selected?.id === id && dialogRequest === request;
-  if (options.thinking === 'persistent' && !canControl && (options.model !== liveModel || liveThinking !== 'persistent') && !turnOptions.expectedPermission) {
-    showFormError('options-error', '当前桌面发送工具不支持切换到 Persistent。请在电脑设置后沿用会话参数，或新建对话。');
-    return;
-  }
   if (optionsSpeed.value && client) {
     if (options.model && options.model !== optionsSpeed.dataset.model) {
       showFormError('options-error', '速度仅能调整当前会话模型。请先应用新模型，再调整速度。');
@@ -2343,6 +2395,8 @@ element('options-form').addEventListener('submit', async event => {
     finally { if (current()) button.disabled = false; }
   }
   if (turnOptions.expectedPermission) options.expectedPermission = mode || permissions.dataset.original || turnOptions.expectedPermission;
+  if (predictionEnabled.checked) localStorage.setItem(storageKey('prediction', id), 'on');
+  else localStorage.removeItem(storageKey('prediction', id));
   turnOptions = options;
   localStorage.setItem(storageKey('options', selected.id), JSON.stringify(turnOptions));
   optionsDialog.close();

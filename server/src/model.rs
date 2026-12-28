@@ -370,6 +370,18 @@ pub(crate) fn message(item: &Value) -> Option<Message> {
             )
         }
         "fileChange" => ("tool", "文件变更".to_owned()),
+        "sleep" => {
+            // The requested duration can exceed the actual wait if the user interrupts.
+            let ms = item["durationMs"].as_u64()?;
+            let duration = if ms.is_multiple_of(60_000) && ms != 0 {
+                format!("{} 分钟", ms / 60_000)
+            } else if ms.is_multiple_of(1000) {
+                format!("{} 秒", ms / 1000)
+            } else {
+                format!("{ms} 毫秒")
+            };
+            ("tool", format!("计划等待 {duration}"))
+        }
         "functionCallOutput" if !image_attachments.is_empty() => ("tool", String::new()),
         _ => return None,
     };
@@ -974,6 +986,15 @@ mod tests {
         let literal = "正文中的示例\n# Response annotations:\n<response-annotations>\n[]\n</response-annotations>\n\n## My request:\n示例内容";
         assert!(response_annotations(literal).is_none());
         assert!(response_annotations("# Response annotations:\n<response-annotations>\ninvalid\n</response-annotations>\n\n## My request:\n正文").is_none());
+    }
+
+    #[test]
+    fn sleep_items_explain_the_requested_wait_without_claiming_it_elapsed() {
+        for (ms, duration) in [(500, "500 毫秒"), (8000, "8 秒"), (180000, "3 分钟")] {
+            let item = message(&json!({"id":"wait","type":"sleep","durationMs":ms})).unwrap();
+            assert_eq!(item.kind, "tool");
+            assert_eq!(item.text, format!("计划等待 {duration}"));
+        }
     }
 
     #[test]

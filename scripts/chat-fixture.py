@@ -43,7 +43,7 @@ models = [
 def initial_task_state():
     return {
         "requests": {}, "created": None, "createCount": 0,
-        "parameterRequests": [], "stopRequests": [], "stopMismatches": 0,
+        "parameterRequests": [], "predictionRequests": [], "stopRequests": [], "stopMismatches": 0,
         "task": None, "holdTaskLive": False,
         "desktopOnly": False,
         "holdInitial": True, "holdOlder": True,
@@ -324,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/control/stats":
             with condition:
                 self.reply({"sends": len(state["requests"]), **{
-                    key: task_state[key] for key in ["created", "createCount", "parameterRequests", "stopRequests",
+                    key: task_state[key] for key in ["created", "createCount", "parameterRequests", "predictionRequests", "stopRequests",
                         "stopMismatches", "initialReads", "olderReads", "loadingLiveReads"]
                 }})
             return
@@ -575,7 +575,8 @@ class Handler(BaseHTTPRequestHandler):
                     task = task_state["task"]
                     if task_state["desktopOnly"]:
                         task["turns"][-1]["messages"].append({"id": "desktop-only-history", "kind": "assistant",
-                            "text": "DESKTOP_HISTORY_REFRESHED", "phase": "commentary"})
+                            "text": "DESKTOP_HISTORY_REFRESHED" if task["status"] == "active" else "DESKTOP_IDLE_REFRESHED",
+                            "phase": "commentary"})
                     task["revision"] += 1
                 else:
                     task = task_state["task"]
@@ -678,6 +679,14 @@ class Handler(BaseHTTPRequestHandler):
                     "status": "accepted" if operation == "respond" else "sending", "error": None, "result": {"ok": True}}
                 interaction_state["receipts"][request_id] = receipt
                 self.reply(receipt, 202)
+            return
+        if self.path == "/api/threads/fixture-task/prediction":
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            with condition:
+                task_state["predictionRequests"].append(request)
+                latest = task_state["task"]["turns"][-1]
+                expected = {"turnId": latest["id"], "messageId": latest["messages"][-1]["id"]}
+                self.reply({**expected, "text": "补一份验证结果" if request == expected else None})
             return
         if self.path in ("/api/threads", "/api/threads/fixture-task/stop", "/api/threads/fixture-task/messages"):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))

@@ -64,13 +64,18 @@ impl ClientState {
         if self.desktop_version.is_none() || self.executable.is_file() {
             return Ok(());
         }
-        // A Store update can remove the old executable while its reader is still running.
-        let updated = discover().await?;
+        self.use_package(discover().await?)
+    }
+
+    fn use_package(&mut self, updated: Self) -> Result<()> {
         ensure!(
-            updated.desktop_version.is_some(),
+            self.desktop_version.is_none() || updated.desktop_version.is_some(),
             "未找到更新后的 Codex 桌面安装包"
         );
-        *self = updated;
+        if self.executable != updated.executable || self.desktop_version != updated.desktop_version
+        {
+            *self = updated;
+        }
         Ok(())
     }
 }
@@ -86,6 +91,18 @@ impl AppServerClient {
         let mut state = self.state.lock().await;
         state.refresh_if_removed(ClientState::discover).await?;
         Ok(state)
+    }
+
+    // Store updates can leave the previous package on disk for a running desktop.
+    // Recheck at connection and model selection, never on each live/history poll.
+    pub async fn refresh_package(&self) -> Result<()> {
+        let updated = ClientState::discover().await?;
+        self.state.lock().await.use_package(updated)
+    }
+
+    pub(crate) async fn independent(&self) -> Result<AppServer> {
+        let executable = self.current().await?.executable.clone();
+        AppServer::start(&executable).await
     }
 
     pub async fn versions(&self) -> (Option<String>, Option<String>) {
@@ -106,8 +123,7 @@ impl AppServerClient {
         mut settings: Value,
     ) -> Result<(String, Result<()>)> {
         // Release the creation process so the desktop can own the first turn.
-        let executable = self.current().await?.executable.clone();
-        let mut server = AppServer::start(&executable).await?;
+        let mut server = self.independent().await?;
         let result = timeout(Duration::from_secs(30), server.call("thread/start", params))
             .await
             .context("创建空对话超时")??;
@@ -250,7 +266,7 @@ impl AppServerClient {
     }
 }
 
-struct AppServer {
+pub(crate) struct AppServer {
     version: Option<String>,
     _child: Child,
     input: ChildStdin,
@@ -308,31 +324,64 @@ impl AppServer {
         Ok(())
     }
 
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.sequence += 1;
-        let id = self.sequence;
-        self.write(json!({"id":id,"method":method,"params":params}))
-            .await?;
+    pub(crate) async fn release(mut self) -> Result<()> {
+        drop(self.input);
+        timeout(Duration::from_secs(5), self._child.wait())
+            .await
+            .context("等待 Codex 释放对话超时")??;
+        Ok(())
+    }
+
+    pub(crate) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_observing(method, params, |_| {}).await
+    }
+
+    pub(crate) async fn next_frame(&mut self) -> Result<Value> {
         loop {
             let mut line = String::new();
             ensure!(
                 self.output.read_line(&mut line).await? > 0,
                 "Codex 数据读取进程已退出"
             );
-            let response: Value = serde_json::from_str(&line)?;
+            let frame: Value = serde_json::from_str(&line)?;
+            if frame.get("method").is_none() || frame.get("id").is_none() {
+                return Ok(frame);
+            }
+            self.write(json!({"id":frame["id"],"error":{
+                "code":-32601,"message":"This client cannot handle server requests"
+            }}))
+            .await?;
+        }
+    }
+
+    pub(crate) async fn call_observing(
+        &mut self,
+        method: &str,
+        params: Value,
+        mut notify: impl FnMut(&Value),
+    ) -> Result<Value> {
+        self.sequence += 1;
+        let id = self.sequence;
+        self.write(json!({"id":id,"method":method,"params":params}))
+            .await?;
+        loop {
+            let response = self.next_frame().await?;
             if response.get("method").is_some() {
-                if response.get("id").is_some() {
-                    self.write(json!({"id":response["id"],"error":{
-                        "code":-32601,"message":"This client only reads history"
-                    }}))
-                    .await?;
-                }
+                notify(&response);
                 continue;
             }
             if response["id"] != id {
                 continue;
             }
             if let Some(error) = response.get("error") {
+                if method == "thread/resume"
+                    && error["code"] == -32600
+                    && error["message"]
+                        .as_str()
+                        .is_some_and(|m| m.ends_with("already has an active writer"))
+                {
+                    bail!("桌面正在占用这条对话。请在电脑上切换到所选深度，或释放对话后重试。");
+                }
                 bail!(
                     "Codex 数据读取失败（RPC {}），请重新加载对话",
                     error["code"]
@@ -349,6 +398,23 @@ impl AppServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_installed_version_even_when_old_binary_exists() -> Result<()> {
+        let mut state = ClientState {
+            reader: None,
+            executable: std::env::current_exe()?,
+            desktop_version: Some("old".into()),
+        };
+        state.use_package(ClientState {
+            reader: None,
+            executable: std::env::current_exe()?.with_file_name("new.exe"),
+            desktop_version: Some("new".into()),
+        })?;
+        assert_eq!(state.desktop_version.as_deref(), Some("new"));
+        assert!(state.executable.ends_with("new.exe"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn removed_package_is_rediscovered_once() -> Result<()> {
