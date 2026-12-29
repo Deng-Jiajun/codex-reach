@@ -61,8 +61,12 @@ public class ChatFlowTest {
                 evaluate(webView, "document.querySelector('#message-form').requestSubmit(); null");
                 await(webView, "document.querySelector('#messages').textContent.includes('REACH_CHAT_OK') && document.querySelector('#delivery-note').hidden");
                 assertEquals("true", evaluate(webView, "!window.fixtureScriptExecuted && Boolean(document.querySelector('#messages table')) && Boolean(document.querySelector('#messages pre'))"));
+                // A late receipt can leave the sync bar visible after the answer has rendered.
+                String settled = "document.querySelector('#chat-state').dataset.status==='idle' && document.querySelector('#history-status').hidden && document.querySelector('#activity').hidden";
+                await(webView, settled);
                 evaluate(webView, "document.querySelector('#message-input').value='保留的手机草稿'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); null");
                 evaluate(webView, "document.querySelector('#messages-scroll').scrollTop=10; window.savedScrollTop=document.querySelector('#messages-scroll').scrollTop; document.querySelector('#chat-menu-button').click(); document.querySelector('dialog[open] .menu-connection').click(); null");
+                assertEquals("Fixture must scroll to the requested position", "true", evaluate(webView, "Math.abs(window.savedScrollTop-10)<1"));
                 await(webView, "!document.querySelector('#connection-view').hidden && !document.querySelector('#cancel-settings').hidden");
                 assertEquals("true", evaluate(webView, "Boolean(document.querySelector('.app-header #cancel-settings svg')) && document.querySelector('#cancel-settings').getBoundingClientRect().left<60"));
                 evaluate(webView, "document.querySelector('#server-key').value='wrong-key'; document.querySelector('#connection-form').requestSubmit(); null");
@@ -72,6 +76,8 @@ public class ChatFlowTest {
                 assertEquals("true", evaluate(webView, "document.querySelector('#message-input').value==='保留的手机草稿'"));
                 assertEquals("Reading position " + evaluate(webView, "JSON.stringify({saved:window.savedScrollTop,actual:document.querySelector('#messages-scroll').scrollTop})"),
                     "true", evaluate(webView, "Math.abs(document.querySelector('#messages-scroll').scrollTop-window.savedScrollTop)<2"));
+                await(webView, settled);
+                assertEquals("Reading position after synchronization", "true", evaluate(webView, "Math.abs(document.querySelector('#messages-scroll').scrollTop-window.savedScrollTop)<2"));
                 evaluate(webView, "document.querySelector('#chat-menu-button').click(); document.querySelector('dialog[open] .menu-connection').click(); document.querySelector('#connection-form').requestSubmit(); null");
                 await(webView, "!document.querySelector('#chat-view').hidden");
                 assertEquals("true", evaluate(webView, "document.querySelector('#message-input').value==='保留的手机草稿'"));

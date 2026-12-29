@@ -93,8 +93,10 @@ public class OrganizationFlowTest {
         openThread(webView, source, "新对话来源验证");
         setComposer(webView, "来源草稿");
         await(webView, "document.querySelector('.thread-link')?.textContent.includes('新建对话跳转验证') && document.querySelector('#history-status').hidden");
+        InstrumentationRegistry.getInstrumentation().getUiAutomation().waitForIdle(500, 10_000);
         evaluate(webView, "document.querySelector('.thread-link').scrollIntoView({block:'center'}); null");
-        SystemClock.sleep(200);
+        await(webView, "document.hasFocus() && (()=>{const node=document.querySelector(" + JSONObject.quote(link) + ");"
+            + "const r=node.getBoundingClientRect();return node.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})()");
         double previousTop = Double.parseDouble(evaluate(webView, "document.querySelector('#messages-scroll').scrollTop"));
         pressElement(webView, link, false);
         await(webView, "document.querySelector('#chat-title').textContent==='新建对话跳转验证' && !document.querySelector('#source-thread').hidden && document.querySelector('#history-status').hidden");

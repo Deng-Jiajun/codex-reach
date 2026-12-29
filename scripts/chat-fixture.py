@@ -808,7 +808,9 @@ def finish_reply():
     with condition:
         state["turns"][-1]["messages"].append({
             "id": "sent-assistant", "kind": "assistant", "phase": "final_answer",
-            "text": "## 连接验证通过\n\nREACH_CHAT_OK\n\n| 检查 | 结果 |\n| --- | --- |\n| HTTP 收发 | 通过 |\n| 本地缓存 | 已保存 |\n\n```text\nmessage → Rust service → Codex\n```\n\n<script>window.fixtureScriptExecuted = true</script>",
+            # Keep the reading position inside the scroll range even after the sync bar disappears.
+            "text": "## 连接验证通过\n\nREACH_CHAT_OK\n\n| 检查 | 结果 |\n| --- | --- |\n| HTTP 收发 | 通过 |\n| 本地缓存 | 已保存 |\n\n```text\nmessage → Rust service → Codex\n```\n\n<script>window.fixtureScriptExecuted = true</script>"
+                    "\n\n## 阅读位置验证\n\n打开连接设置前，向上滚动聊天记录。\n\n返回对话后，检查阅读位置和输入框里的草稿是否保留。",
         })
         state["turns"][-1]["status"] = "completed"
         state["status"] = "idle"
