@@ -73,6 +73,18 @@ impl Queue {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn has_pending(&self, chat: &str) -> Result<bool> {
+        let db = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("队列数据库锁不可用"))?;
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM queue WHERE chat_id=?1 AND status IN ('queued','sending','desktopQueued'))",
+            [chat],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn add(&self, chat: &str, input: &crate::SendRequest) -> Result<()> {
         let db = self
             .0
@@ -258,14 +270,7 @@ pub async fn change_native(
     Path(chat): Path<String>,
     Json(change): Json<NativeChange>,
 ) -> Result<Json<Value>, ApiError> {
-    let gate = state
-        .send_locks
-        .lock()
-        .await
-        .entry(chat.clone())
-        .or_default()
-        .clone();
-    let _guard = gate.lock().await;
+    let _guard = state.send_gate(&chat).await.lock_owned().await;
     let conflict = || {
         ApiError(
             axum::http::StatusCode::CONFLICT,
@@ -460,6 +465,29 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn pending_settings_guard_is_scoped_to_undelivered_items_in_this_chat() {
+        let queue = Queue::open(FilePath::new(":memory:")).unwrap();
+        queue
+            .add(
+                "chat",
+                &crate::SendRequest {
+                    request_id: "item".into(),
+                    prompt: "pending".into(),
+                    options: TurnOptions::default(),
+                },
+            )
+            .unwrap();
+        assert!(queue.has_pending("chat").unwrap());
+        assert!(!queue.has_pending("other").unwrap());
+        assert!(queue.claim(&queue.list(None).unwrap()[0]).unwrap());
+        assert!(queue.has_pending("chat").unwrap());
+        queue.finish("item", "desktopQueued", None).unwrap();
+        assert!(queue.has_pending("chat").unwrap());
+        queue.finish("item", "accepted", None).unwrap();
+        assert!(!queue.has_pending("chat").unwrap());
+    }
+
     #[test]
     fn queue_retries_edits_and_claims_keep_one_delivery() {
         let queue = Queue::open(FilePath::new(":memory:")).unwrap();

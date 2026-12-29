@@ -150,13 +150,33 @@ public class TaskFlowTest {
     private void verifyPersistentAndPrediction(WebView webView) throws Exception {
         control("desktop-only");
         await(webView, "document.querySelector('#messages').textContent.includes('DESKTOP_IDLE_REFRESHED')");
+        assertEquals(0, stats().getJSONArray("settingsRequests").length());
+        control("hold-writer");
+        evaluate(webView, "document.querySelector('#message-input').value='DRAFT_BEFORE_SAVE'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); null");
         evaluate(webView, "document.querySelector('#parameters-button').click(); null");
         await(webView, "document.querySelector('#options-dialog').open && !document.querySelector('#control-note').hidden && !document.querySelector('#options-model-persistent').hidden");
         assertEquals("false", evaluate(webView, "document.querySelector('#prediction-enabled').checked"));
         evaluate(webView, "document.querySelector('#options-model-persistent').click(); document.querySelector('#prediction-enabled').click(); null");
         assertEquals("true", evaluate(webView, "document.querySelector('#options-model').value==='fixture-deep' && document.querySelector('#options-thinking').value==='persistent'"));
+        evaluate(webView, "document.querySelector('#options-form').requestSubmit(); document.querySelector('#options-form').requestSubmit(); null");
+        await(webView, "document.querySelector('#options-dialog').open && document.querySelector('#options-error').textContent.includes('占用') && !document.querySelector('#save-options').disabled");
+        assertEquals("true", evaluate(webView, "['options-error','save-options'].every(id=>{const rect=document.getElementById(id).getBoundingClientRect(), box=document.querySelector('#options-dialog').getBoundingClientRect(); return rect.top>=box.top && rect.bottom<=box.bottom})"));
+        assertEquals("true", evaluate(webView, "document.querySelector('#options-current').textContent.includes('high') && document.querySelector('#parameters-button').textContent.includes('high') && document.querySelector('#message-input').value==='DRAFT_BEFORE_SAVE'"));
+        JSONObject blocked = stats();
+        assertEquals(1, blocked.getJSONArray("settingsRequests").length());
+        assertEquals(1, blocked.getJSONArray("parameterRequests").length());
+        assertEquals(0, blocked.getJSONArray("predictionRequests").length());
+        control("release-writer");
         evaluate(webView, "document.querySelector('#options-form').requestSubmit(); null");
         await(webView, "!document.querySelector('#options-dialog').open && document.querySelector('#parameters-button').textContent.includes('persistent')");
+        assertEquals("true", evaluate(webView, "document.querySelector('#chat-meta').textContent.includes('persistent') && document.querySelector('#message-input').value==='DRAFT_BEFORE_SAVE'"));
+        JSONObject beforeSend = stats();
+        assertEquals(2, beforeSend.getJSONArray("settingsRequests").length());
+        JSONObject settings = beforeSend.getJSONArray("settingsRequests").getJSONObject(1);
+        assertEquals("fixture-deep", settings.getString("model"));
+        assertEquals("persistent", settings.getString("thinking"));
+        assertEquals(1, beforeSend.getJSONArray("parameterRequests").length());
+        assertEquals(0, beforeSend.getJSONArray("predictionRequests").length());
         evaluate(webView, "document.querySelector('#message-input').value='PERSISTENT_CHECK'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#message-form').requestSubmit(); null");
         await(webView, "!document.querySelector('#prediction').hidden && document.querySelector('#prediction-text').textContent==='补一份验证结果'");
         JSONObject saved = stats();
@@ -174,6 +194,14 @@ public class TaskFlowTest {
         await(webView, "document.querySelector('#chat-meta').textContent.includes('persistent')");
         assertEquals(2, stats().getJSONArray("parameterRequests").length());
         assertEquals(1, stats().getJSONArray("predictionRequests").length());
+        evaluate(webView, "document.querySelector('#parameters-button').click(); null");
+        await(webView, "document.querySelector('#options-dialog').open && !document.querySelector('#save-options').disabled && document.querySelector('#options-catalog-status').hidden");
+        evaluate(webView, "document.querySelector('#options-thinking').value='medium'; document.querySelector('#options-thinking').dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#options-form').requestSubmit(); null");
+        await(webView, "!document.querySelector('#options-dialog').open && document.querySelector('#chat-meta').textContent.includes('medium')");
+        JSONObject switchedBack = stats();
+        assertEquals(3, switchedBack.getJSONArray("settingsRequests").length());
+        assertEquals("medium", switchedBack.getJSONArray("settingsRequests").getJSONObject(2).getString("thinking"));
+        assertEquals(2, switchedBack.getJSONArray("parameterRequests").length());
     }
 
     private void verifyQueueAttachments(WebView webView) throws Exception {

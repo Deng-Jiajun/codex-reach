@@ -45,7 +45,7 @@ def initial_task_state():
         "requests": {}, "created": None, "createCount": 0,
         "parameterRequests": [], "predictionRequests": [], "stopRequests": [], "stopMismatches": 0,
         "task": None, "holdTaskLive": False,
-        "desktopOnly": False,
+        "desktopOnly": False, "writerHeld": False, "settingsRequests": [],
         "holdInitial": True, "holdOlder": True,
         "initialReads": 0, "olderReads": 0, "loadingLiveReads": 0,
         "loadingRevision": 1,
@@ -324,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/control/stats":
             with condition:
                 self.reply({"sends": len(state["requests"]), **{
-                    key: task_state[key] for key in ["created", "createCount", "parameterRequests", "predictionRequests", "stopRequests",
+                    key: task_state[key] for key in ["created", "createCount", "settingsRequests", "parameterRequests", "predictionRequests", "stopRequests",
                         "stopMismatches", "initialReads", "olderReads", "loadingLiveReads"]
                 }})
             return
@@ -558,7 +558,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply({"ok": True})
             return
         if self.path in ("/control/tasks-reset", "/control/release-initial", "/control/release-older", "/control/loading-pulse", "/control/advance-task",
-                         "/control/desktop-only", "/control/restore-control"):
+                         "/control/desktop-only", "/control/restore-control", "/control/hold-writer", "/control/release-writer"):
             with condition:
                 if self.path == "/control/tasks-reset":
                     task_state.clear()
@@ -570,6 +570,8 @@ class Handler(BaseHTTPRequestHandler):
                     task_state["holdOlder"] = False
                 elif self.path == "/control/loading-pulse":
                     task_state["loadingRevision"] += 1
+                elif self.path in ("/control/hold-writer", "/control/release-writer"):
+                    task_state["writerHeld"] = self.path == "/control/hold-writer"
                 elif self.path in ("/control/desktop-only", "/control/restore-control"):
                     task_state["desktopOnly"] = self.path == "/control/desktop-only"
                     task = task_state["task"]
@@ -679,6 +681,29 @@ class Handler(BaseHTTPRequestHandler):
                     "status": "accepted" if operation == "respond" else "sending", "error": None, "result": {"ok": True}}
                 interaction_state["receipts"][request_id] = receipt
                 self.reply(receipt, 202)
+            return
+        if self.path == "/api/threads/fixture-task/settings":
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            with condition:
+                task = task_state["task"]
+                if set(request) != {"model", "thinking"} or not any(
+                    model["model"] == request["model"] and
+                    any(e["reasoningEffort"] == request["thinking"] for e in model["supportedReasoningEfforts"])
+                    for model in models
+                ):
+                    self.reply({"error": "无效的模型或思考深度"}, 400)
+                    return
+                task_state["settingsRequests"].append(request)
+                if task_state["writerHeld"]:
+                    self.reply({"error": "桌面正在占用这条对话。请在电脑上切换到所选深度，或释放对话后重试。"}, 409)
+                    return
+                if task["status"] != "idle":
+                    self.reply({"error": "请等当前轮次结束后再切换思考深度"}, 409)
+                    return
+                task.update(request)
+                task["revision"] += 1
+                condition.notify_all()
+                self.reply({"model": task["model"], "thinking": task["thinking"]})
             return
         if self.path == "/api/threads/fixture-task/prediction":
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))

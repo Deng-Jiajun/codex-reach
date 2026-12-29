@@ -67,6 +67,14 @@ impl SettingsRpc for crate::app_server::AppServer {
     }
 }
 
+pub fn require_empty_queue(page: &Value) -> Result<()> {
+    ensure!(
+        page["data"].as_array().is_some_and(Vec::is_empty),
+        "桌面队列中还有消息，请等投递完成后再切换思考深度"
+    );
+    Ok(())
+}
+
 async fn update_idle_settings(
     owner: &mut impl SettingsRpc,
     chat: &str,
@@ -78,10 +86,7 @@ async fn update_idle_settings(
     let queue = owner
         .request("thread/queue/list", json!({"threadId":chat,"limit":1}))
         .await?;
-    ensure!(
-        queue["data"].as_array().is_some_and(Vec::is_empty),
-        "桌面队列中还有消息，请等投递完成后再切换思考深度"
-    );
+    require_empty_queue(&queue)?;
     let resumed = owner
         .request(
             "thread/resume",
@@ -149,6 +154,16 @@ impl AppState {
             runtime::can_dispatch(&view),
             "请等当前轮次结束后再切换思考深度"
         );
+        let applied = self.apply_idle_settings(chat, model, effort).await?;
+        check_permission(&applied, options)
+    }
+
+    pub async fn apply_idle_settings(
+        &self,
+        chat: &str,
+        model: &str,
+        effort: &str,
+    ) -> Result<Value> {
         // A separate, short-lived owner releases the thread before the desktop wakes.
         // Never resume on the long-lived reader, which would keep the writer lock.
         let mut owner = self.app_server.independent().await?;
@@ -164,10 +179,13 @@ impl AppState {
             saved["id"] == chat
                 && saved["model"] == model
                 && saved["reasoningEffort"] == effort
-                && needs_change(saved, &applied, options)?.is_none(),
+                && applied["model"].as_str().is_none_or(|value| value == model)
+                && applied["thinking"]
+                    .as_str()
+                    .is_none_or(|value| value == effort),
             "未能确认所选模型和思考深度，请核对会话参数"
         );
-        Ok(())
+        Ok(applied)
     }
 
     pub async fn native_send(

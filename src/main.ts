@@ -7,7 +7,7 @@ import { ChatCache } from './cache';
 import { mergeHistory, mergeTail, prependHistory } from './sync';
 import { groupMessages, groupProcessMessages, type MessageGroup, type ProcessGroup } from './transcript';
 import type { ThreadNavigation } from './thread-links';
-import { populateParameters, selectedParameters, updateThinking } from './task-options';
+import { populateParameters, selectedParameters, switchesPersistent, updateThinking } from './task-options';
 import { matchesAnswer, predictionTarget, type PredictionTarget, type PredictionResult } from './prediction';
 import { renderRequests, renderAsyncQuestions, type PendingRequest } from './requests';
 import { openFilePicker, openAttachmentManager, renderAttachments, type FileAttachment } from './files';
@@ -61,6 +61,8 @@ const sendButton = element<HTMLButtonElement>('send-button');
 const olderButton = element<HTMLButtonElement>('older-button');
 const newDialog = element<HTMLDialogElement>('new-chat-dialog');
 const optionsDialog = element<HTMLDialogElement>('options-dialog');
+const optionsForm = element<HTMLFormElement>('options-form');
+const saveOptions = element<HTMLButtonElement>('save-options');
 const editDialog = element<HTMLDialogElement>('edit-dialog');
 const newModel = element<HTMLSelectElement>('new-chat-model');
 const newThinking = element<HTMLSelectElement>('new-chat-thinking');
@@ -105,6 +107,9 @@ let dialogRequest = 0;
 let newFormLoading = false;
 let newFormError = '';
 let optionsChatId = '';
+let optionsCurrent: TurnOptions | null = null;
+let optionsLoading: Promise<void> | undefined;
+let settingsRevision = 0;
 let selectedSkills: Skill[] = [];
 let selectedThreads: ThreadReference[] = [];
 let newSkills: Skill[] = [];
@@ -986,6 +991,7 @@ async function followChat(id: string, token: number): Promise<void> {
   while (token === generation && foreground && currentView === 'chat') {
     try {
       const query = revision ? `?after=${encodeURIComponent(revision)}` : '';
+      const settingsAtRequest = settingsRevision;
       const view = await client!.request<LiveView>(`/threads/${encodeURIComponent(id)}/live${query}`);
       if (token !== generation || !selected) return;
       const wasDisconnected = !connected;
@@ -1002,8 +1008,10 @@ async function followChat(id: string, token: number): Promise<void> {
         clearRuntimeStatus();
         runtimeChecked = true;
         liveRequests = [];
-        liveModel = view.model ?? '';
-        liveThinking = view.thinking ?? '';
+        if (settingsAtRequest === settingsRevision) {
+          liveModel = view.model ?? '';
+          liveThinking = view.thinking ?? '';
+        }
         if (view.available) {
           runtimeStatus = view.status ?? null;
           liveWaiting = Boolean(view.waiting);
@@ -1051,8 +1059,10 @@ async function followChat(id: string, token: number): Promise<void> {
       liveRequests = view.requests ?? [];
       editableTurn = view.editableTurn ?? null;
       if (interaction?.kind === 'respond' && !liveRequests.some(request => request.id === interaction?.approvalRequestId)) clearInteraction();
-      liveModel = view.model ?? '';
-      liveThinking = view.thinking ?? '';
+      if (settingsAtRequest === settingsRevision) {
+        liveModel = view.model ?? '';
+        liveThinking = view.thinking ?? '';
+      }
       syncing = false;
       settleStopFromRuntime();
       renderChat();
@@ -1360,7 +1370,7 @@ function renderChat(forceBottom = false): void {
   renderTaskState(element('chat-state'), liveWaiting ? '待处理' : stateLabel(runtimeStatus ?? ''));
   element('chat-state').dataset.status = runtimeStatus ?? '';
   if (optionsDialog.open && optionsChatId === selected.id && runtimeStatus !== null && liveModel && liveThinking) {
-    element('options-current').textContent = `当前会话使用 ${liveModel} · ${liveThinking}`;
+    showCurrentOptions({ model: liveModel, thinking: liveThinking });
   }
   element('chat-error').hidden = !historyError && !streamError;
   element('chat-error-text').textContent = [historyError, streamError].filter(Boolean).join(' ');
@@ -1906,10 +1916,20 @@ async function pollCreation(): Promise<void> {
   }
 }
 
+function showCurrentOptions(settings: TurnOptions): void {
+  optionsCurrent = settings;
+  element('options-current').textContent = settings.model
+    ? `当前会话使用 ${settings.model}${settings.thinking ? ` · ${settings.thinking}` : ''}`
+    : '当前会话沿用 Codex 默认设置';
+  updateEffortNote();
+}
+
 function updateEffortNote(): void {
-  element('effort-note').textContent = optionsThinking.value === 'persistent'
-    ? '下一轮使用 Persistent，可持续工作并等待。桌面仍占用对话时，若无法切换会保留消息。'
-    : '所选模型和思考深度用于下一轮。';
+  const selection = selectedParameters(optionsModel, optionsThinking);
+  const switching = switchesPersistent(selection, optionsCurrent ?? turnOptions);
+  element('effort-note').textContent = switching
+    ? `保存时立即${selection.thinking === 'persistent' ? '切换到' : '退出'} Persistent，不会发送消息。`
+    : selection.model ? '所选模型和思考深度用于下一轮。' : '沿用会话当前的模型和思考深度。';
 }
 
 async function openParameters(draft = turnOptions): Promise<void> {
@@ -1918,7 +1938,7 @@ async function openParameters(draft = turnOptions): Promise<void> {
   const optionsClient = client;
   optionsChatId = selected.id;
   const id = optionsChatId;
-  const current = () => request === dialogRequest && client === optionsClient && selected?.id === id;
+  const current = () => optionsDialog.open && request === dialogRequest && client === optionsClient && selected?.id === id;
   modelChoices = client.cachedModels();
   const hasLiveSettings = runtimeStatus !== null && liveModel && liveThinking;
   predictionEnabled.checked = localStorage.getItem(storageKey('prediction', id)) === 'on';
@@ -1940,17 +1960,24 @@ async function openParameters(draft = turnOptions): Promise<void> {
     if (optionsSpeed.selectedIndex < 0) optionsSpeed.selectedIndex = 0;
     element('speed-field').hidden = element('speed-note').hidden = optionsSpeed.options.length <= 2;
   }
+  optionsCurrent = null;
+  optionsLoading = undefined;
   let currentModel = hasLiveSettings ? liveModel : '';
-  showSpeeds(currentModel);
-  element('options-current').textContent = hasLiveSettings ? `当前会话使用 ${liveModel} · ${liveThinking}` : '正在读取会话参数…';
+  if (hasLiveSettings) {
+    showSpeeds(liveModel);
+    showCurrentOptions({ model: liveModel, thinking: liveThinking });
+  } else element('options-current').textContent = '正在读取会话参数…';
   showFormError('options-error');
+  optionsForm.inert = false;
+  saveOptions.textContent = '保存';
   populateParameters(optionsModel, optionsThinking, modelChoices, draft, '沿用会话设置');
   updateEffortNote();
   optionsModel.disabled = !modelChoices.length;
-  element<HTMLButtonElement>('save-options').disabled = !modelChoices.length;
+  saveOptions.disabled = !modelChoices.length;
   element('options-catalog-status').hidden = false;
   element('options-catalog-status').textContent = modelChoices.length ? '正在更新模型选项…' : '正在读取模型选项…';
   showDialog(optionsDialog);
+  optionsDialog.scrollTop = 0;
   const permissions = element('permission-mode-fields');
   permissions.hidden = true;
   permissions.dataset.original = '';
@@ -1994,26 +2021,26 @@ async function openParameters(draft = turnOptions): Promise<void> {
     element('permission-status').textContent = '保存后用于后续轮次。';
   }).catch(error => { if (current()) element('permission-status').textContent = `权限模式读取失败。${errorText(error)}`; });
   // Loaded sessions already provide these settings in their live snapshot
-  if (!hasLiveSettings) void optionsClient.request<TurnOptions>(`/threads/${encodeURIComponent(id)}/settings`).then(settings => {
-    if (!current() || (runtimeStatus !== null && liveModel && liveThinking)) return;
+  if (!hasLiveSettings) optionsLoading = optionsClient.request<TurnOptions>(`/threads/${encodeURIComponent(id)}/settings`).then(settings => {
+    if (!current() || optionsCurrent) return;
     currentModel = settings.model ?? '';
     showSpeeds(currentModel);
-    element('options-current').textContent = settings.model ? `当前会话使用 ${settings.model}${settings.thinking ? ` · ${settings.thinking}` : ''}` : '当前会话沿用 Codex 默认设置';
+    showCurrentOptions(settings);
   }).catch(error => {
-    if (current() && !(runtimeStatus !== null && liveModel && liveThinking)) element('options-current').textContent = `当前会话参数读取失败。${errorText(error)}`;
+    if (current() && !optionsCurrent) element('options-current').textContent = `当前会话参数读取失败。${errorText(error)}`;
   });
   try {
     const models = await optionsClient.loadModels();
-    if (!current()) return;
+    if (!current() || optionsForm.inert) return;
     const options = modelChoices.length ? selectedParameters(optionsModel, optionsThinking) : draft;
     modelChoices = models;
     populateParameters(optionsModel, optionsThinking, modelChoices, options, '沿用会话设置');
     updateEffortNote();
     showSpeeds(liveModel || currentModel);
     optionsModel.disabled = false;
-    element<HTMLButtonElement>('save-options').disabled = false;
+    saveOptions.disabled = false;
   } catch (error) {
-    if (current()) showFormError('options-error', errorText(error));
+    if (current() && !optionsForm.inert) showFormError('options-error', errorText(error));
   } finally {
     if (current()) element('options-catalog-status').hidden = true;
   }
@@ -2354,53 +2381,92 @@ element('edit-prompt').addEventListener('input', () => {
 });
 element('resolve-interaction').addEventListener('click', () => { clearInteraction(); renderChat(); });
 optionsModel.addEventListener('change', () => {
+  showFormError('options-error');
   optionsModel.setCustomValidity('');
   updateThinking(optionsModel, optionsThinking, modelChoices);
   updateEffortNote();
 });
-optionsThinking.addEventListener('change', () => { optionsThinking.setCustomValidity(''); updateEffortNote(); });
-element('options-form').addEventListener('submit', async event => {
+optionsThinking.addEventListener('change', () => {
+  showFormError('options-error');
+  optionsThinking.setCustomValidity('');
+  updateEffortNote();
+});
+optionsForm.addEventListener('submit', async event => {
   event.preventDefault();
-  if (!selected || selected.id !== optionsChatId) return;
+  if (saveOptions.disabled || !optionsDialog.open || !client || !selected || selected.id !== optionsChatId) return;
   const id = selected.id;
   const request = dialogRequest;
+  const optionsClient = client;
+  const current = () => optionsDialog.open && client === optionsClient && selected?.id === id && dialogRequest === request;
+  const path = `/threads/${encodeURIComponent(id)}`;
   const options = selectedParameters(optionsModel, optionsThinking);
-  const current = () => selected?.id === id && dialogRequest === request;
-  if (optionsSpeed.value && client) {
-    if (options.model && options.model !== optionsSpeed.dataset.model) {
-      showFormError('options-error', '速度仅能调整当前会话模型。请先应用新模型，再调整速度。');
-      return;
-    }
-    const button = element<HTMLButtonElement>('save-options');
-    button.disabled = true;
-    try {
-      await client.request(`/threads/${encodeURIComponent(id)}/speed`, 'POST', { model: optionsSpeed.dataset.model, speed: optionsSpeed.value });
-      if (!current()) return;
-      optionsSpeed.value = '';
-    } catch (error) {
-      if (current()) showFormError('options-error', errorText(error));
-      return;
-    } finally { if (current()) button.disabled = false; }
-  }
+  const speed = optionsSpeed.value;
+  const speedModel = optionsSpeed.dataset.model;
   const permissions = element('permission-mode-fields');
   const mode = permissions.querySelector<HTMLInputElement>('input:checked')?.value;
-  if (mode && mode !== permissions.dataset.original && client) {
-    const button = element<HTMLButtonElement>('save-options'); button.disabled = true;
-    try {
-      await client.request(`/threads/${encodeURIComponent(id)}/approval`, 'POST', { mode });
+  const changePermission = Boolean(mode && mode !== permissions.dataset.original);
+  const predict = predictionEnabled.checked;
+  const otherChange = Boolean(speed) || changePermission || predict !== (localStorage.getItem(storageKey('prediction', id)) === 'on');
+  const sameSelection = options.model === turnOptions.model && options.thinking === turnOptions.thinking;
+  const showError = (text: string) => {
+    showFormError('options-error', text);
+    optionsDialog.scrollTop = optionsDialog.scrollHeight;
+  };
+  if (speed && options.model && options.model !== speedModel) {
+    showError('速度仅能调整当前会话模型。请先应用新模型，再调整速度。');
+    return;
+  }
+  showFormError('options-error');
+  saveOptions.disabled = true;
+  saveOptions.textContent = '正在保存…';
+  optionsForm.inert = true;
+  let applied = false;
+  try {
+    if (options.model && !(sameSelection && otherChange)) {
+      if (!optionsCurrent && options.thinking !== 'persistent') await optionsLoading;
+      if (!current()) return;
+      if (options.thinking === 'persistent' || switchesPersistent(options, optionsCurrent ?? turnOptions)) {
+        const confirmed = await optionsClient.request<TurnOptions>(`${path}/settings`, 'POST', options);
+        if (!current()) return;
+        if (confirmed.model !== options.model || confirmed.thinking !== options.thinking) {
+          throw new Error('未能确认所选模型和思考深度，请核对会话参数。');
+        }
+        settingsRevision += 1;
+        liveModel = confirmed.model;
+        liveThinking = confirmed.thinking ?? '';
+        showCurrentOptions(confirmed);
+        applied = true;
+        turnOptions = { ...turnOptions, ...options };
+        localStorage.setItem(storageKey('options', id), JSON.stringify(turnOptions));
+        renderChat();
+      }
+    }
+    if (speed) {
+      await optionsClient.request(`${path}/speed`, 'POST', { model: speedModel, speed });
+      if (!current()) return;
+      optionsSpeed.value = '';
+    }
+    if (mode && changePermission) {
+      await optionsClient.request(`${path}/approval`, 'POST', { mode });
       if (!current()) return;
       permissions.dataset.original = mode;
     }
-    catch (error) { if (current()) showFormError('options-error', errorText(error)); return; }
-    finally { if (current()) button.disabled = false; }
+    if (turnOptions.expectedPermission) options.expectedPermission = mode || permissions.dataset.original || turnOptions.expectedPermission;
+    if (predict) localStorage.setItem(storageKey('prediction', id), 'on');
+    else localStorage.removeItem(storageKey('prediction', id));
+    turnOptions = options;
+    localStorage.setItem(storageKey('options', id), JSON.stringify(turnOptions));
+    optionsDialog.close();
+    renderChat();
+  } catch (error) {
+    if (current()) showError((applied ? '模型和思考深度已切换。' : '') + errorText(error));
+  } finally {
+    if (request === dialogRequest) {
+      optionsForm.inert = false;
+      saveOptions.disabled = false;
+      saveOptions.textContent = '保存';
+    }
   }
-  if (turnOptions.expectedPermission) options.expectedPermission = mode || permissions.dataset.original || turnOptions.expectedPermission;
-  if (predictionEnabled.checked) localStorage.setItem(storageKey('prediction', id), 'on');
-  else localStorage.removeItem(storageKey('prediction', id));
-  turnOptions = options;
-  localStorage.setItem(storageKey('options', selected.id), JSON.stringify(turnOptions));
-  optionsDialog.close();
-  renderChat();
 });
 element('resolve-stop').addEventListener('click', () => {
   const retry = canControl && activeTurnId && activeTurnId === stopOperation?.expectedTurnId;

@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { predictionTarget, matchesAnswer } from '../src/prediction.ts';
-import { persistentChoice } from '../src/task-options.ts';
+import { persistentChoice, switchesPersistent } from '../src/task-options.ts';
+
+test('only explicit changes into and out of Persistent need an immediate settings write', () => {
+  const regular = { model: 'one', thinking: 'high' };
+  const persistent = { model: 'one', thinking: 'persistent' };
+  assert.equal(switchesPersistent(persistent, regular), true);
+  assert.equal(switchesPersistent(regular, persistent), true);
+  assert.equal(switchesPersistent({ ...persistent, model: 'two' }, persistent), true);
+  assert.equal(switchesPersistent(persistent, {}), true);
+  assert.equal(switchesPersistent({}, persistent), false);
+  assert.equal(switchesPersistent({ thinking: 'persistent' }, regular), false);
+  assert.equal(switchesPersistent(persistent, persistent), false);
+  assert.equal(switchesPersistent({ model: 'two', thinking: 'medium' }, regular), false);
+});
 
 const message = { id: 'last', kind: 'assistant', text: '执行完毕', phase: 'final_answer' };
 const turn = { id: 'turn', status: 'completed', messages: [message] };

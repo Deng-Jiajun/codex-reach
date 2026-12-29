@@ -398,6 +398,24 @@ impl Ipc {
         Ok((!settings.is_null()).then(|| settings.clone()))
     }
 
+    pub async fn update_model_settings(
+        &self,
+        id: &str,
+        owner: &str,
+        settings: Value,
+    ) -> Result<()> {
+        let response = self
+            .request(
+                "thread-follower-update-thread-settings",
+                json!({"conversationId":id,"threadSettings":settings}),
+                Some(owner),
+                2,
+            )
+            .await?;
+        ensure!(response["result"]["applied"] == true, "会话模型设置未应用");
+        Ok(())
+    }
+
     pub async fn update_permissions(&self, id: &str, settings: Value) -> Result<Value> {
         let owner = self.follow(id).await?.context("请先在桌面加载该对话")?;
         let response = self
@@ -555,15 +573,8 @@ impl Ipc {
                 settings.insert("effort".to_owned(), json!(thinking));
             }
             if !settings.is_empty() {
-                let response = self
-                    .request(
-                        "thread-follower-update-thread-settings",
-                        json!({"conversationId":id,"threadSettings":settings}),
-                        Some(owner),
-                        2,
-                    )
+                self.update_model_settings(id, owner, Value::Object(settings))
                     .await?;
-                ensure!(response["result"]["applied"] == true, "会话模型设置未应用");
             }
             let request = turn_start_request(
                 id,

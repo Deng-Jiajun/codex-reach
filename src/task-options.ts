@@ -1,5 +1,11 @@
 import type { ModelChoice, TurnOptions } from './types';
 
+export function switchesPersistent(selected: TurnOptions, current: TurnOptions): boolean {
+  return Boolean(selected.model && selected.thinking)
+    && (selected.thinking === 'persistent' || current.thinking === 'persistent')
+    && (selected.model !== current.model || selected.thinking !== current.thinking);
+}
+
 export function persistentChoice(models: ModelChoice[], selected: string): ModelChoice | undefined {
   const choices = models.filter(model => model.supportedReasoningEfforts.some(e => e.reasoningEffort === 'persistent'));
   return choices.length === 1 ? choices[0] : choices.find(model => model.model === selected);

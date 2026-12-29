@@ -13,6 +13,7 @@ mod prediction;
 mod queue;
 mod reader;
 mod runtime;
+mod settings;
 mod uploads;
 mod visualization;
 
@@ -92,6 +93,15 @@ impl AppState {
         Ok(client)
     }
 
+    async fn send_gate(&self, chat_id: &str) -> Arc<Mutex<()>> {
+        self.send_locks
+            .lock()
+            .await
+            .entry(chat_id.to_owned())
+            .or_default()
+            .clone()
+    }
+
     async fn dispatch(
         &self,
         chat_id: &str,
@@ -100,14 +110,7 @@ impl AppState {
         options: &model::TurnOptions,
         next_turn_only: bool,
     ) -> Result<Value> {
-        let gate = self
-            .send_locks
-            .lock()
-            .await
-            .entry(chat_id.to_owned())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone();
-        let _guard = gate.lock().await;
+        let _guard = self.send_gate(chat_id).await.lock_owned().await;
         if next_turn_only && !self.queue.can_dispatch(request_id)? {
             return Err(NotDispatched("队列项已取消".to_owned()).into());
         }
@@ -375,26 +378,6 @@ async fn set_speed(
     Ok(Json(json!({"speed":input.speed})))
 }
 
-async fn thread_settings(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    if let Ok(client) = state.ipc().await
-        && let Some(settings) = client.read_settings(&id).await?
-    {
-        return Ok(Json(
-            json!({"model":settings["model"],"thinking":settings["reasoningEffort"]}),
-        ));
-    }
-    let metadata = state
-        .app_server
-        .call("thread/read", json!({"threadId":id,"includeTurns":false}))
-        .await?;
-    Ok(Json(
-        json!({"model":metadata["thread"]["model"],"thinking":metadata["thread"]["reasoningEffort"]}),
-    ))
-}
-
 async fn skills(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -596,14 +579,7 @@ async fn edit(
     if fresh {
         tokio::spawn(async move {
             let result = async {
-                let gate = state
-                    .send_locks
-                    .lock()
-                    .await
-                    .entry(id.clone())
-                    .or_insert_with(|| Arc::new(Mutex::new(())))
-                    .clone();
-                let _guard = gate.lock().await;
+                let _guard = state.send_gate(&id).await.lock_owned().await;
                 state
                     .ipc()
                     .await?
@@ -1180,7 +1156,10 @@ async fn main() -> Result<()> {
         .route("/threads", get(threads).post(create_thread::create))
         .route("/threads/{id}/history", get(history))
         .route("/threads/{id}/reference", get(thread_reference))
-        .route("/threads/{id}/settings", get(thread_settings))
+        .route(
+            "/threads/{id}/settings",
+            get(settings::read).post(settings::save),
+        )
         .route("/threads/{id}/speed", post(set_speed))
         .route(
             "/threads/{id}/approval",
