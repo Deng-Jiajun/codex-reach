@@ -1,15 +1,19 @@
 package io.github.dengjiajun.codexreach;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import android.app.UiAutomation;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.webkit.WebView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -18,6 +22,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -53,21 +58,19 @@ public class UpdateFlowTest {
                 + " && parseFloat(document.querySelector('#apk-bytes').textContent)>0");
             evaluate(web, "requestAnimationFrame(()=>requestAnimationFrame(()=>window.progressPainted=true));null");
             await(web, "window.progressPainted && document.querySelector('#apk-bar').position<1");
-            Bitmap bitmap = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
-            assertNotNull(bitmap);
-            try (FileOutputStream output = new FileOutputStream(new File(context.getExternalFilesDir(null), "verification-update.png"))) {
-                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output));
-            } finally { bitmap.recycle(); }
+            screenshot(context, "update");
             await(web, "document.querySelector('#apk-result').textContent.includes('版本或签名不匹配')"
                 + " && document.querySelector('#apk-button').textContent==='重新下载'");
             assertEquals("true", evaluate(web, "!localStorage.getItem('codex-reach-connection')"));
             if ("true".equals(InstrumentationRegistry.getArguments().getString("previous"))) {
-                verifyPairedDownload(context);
+                AtomicReference<UpdatesPlugin> plugin = new AtomicReference<>();
+                scenario.onActivity(activity -> plugin.set((UpdatesPlugin) activity.getBridge().getPlugin("ReachUpdates").getInstance()));
+                verifyPairedDownload(context, plugin.get(), web);
             }
         }
     }
 
-    private static void verifyPairedDownload(Context context) throws Exception {
+    private static void verifyPairedDownload(Context context, UpdatesPlugin plugin, WebView web) throws Exception {
         PackageManager manager = context.getPackageManager();
         PackageManager.PackageInfoFlags flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES);
         File previous = new File(context.getExternalFilesDir(null), "update-baseline.apk");
@@ -81,17 +84,79 @@ public class UpdateFlowTest {
             .put("version", current.versionName).put("versionCode", current.getLongVersionCode())
             .put("bytes", apk.length()).put("sha256", expected);
         ArrayList<Long> progress = new ArrayList<>();
-        Uri uri = UpdatesPlugin.downloadApk(context, installed, target, progress::add);
+        Uri uri = plugin.downloadApk(context, installed, target, progress::add);
         try {
             assertTrue(progress.size() > 1);
             for (int i = 1; i < progress.size(); i++) assertTrue(progress.get(i) > progress.get(i - 1));
             assertEquals(apk.length(), progress.get(progress.size() - 1).longValue());
             assertEquals(expected, sha256(context.getContentResolver().openInputStream(uri)));
             System.out.println("Verified paired APK in Downloads with previous signing identity and increasing progress");
+            requestInstall(web, "0".repeat(64));
+            await(web, "window.installResult==='APK_UNAVAILABLE'");
+            assertFalse(manager.canRequestPackageInstalls());
+            verifyInstaller(context, web, expected, "Settings", "install-permission");
+            try {
+                setEmulatorInstallPermission(context, "allow");
+                assertTrue(manager.canRequestPackageInstalls());
+                verifyInstaller(context, web, expected, "Update", "install-confirm");
+                // The downloaded file is public. Replacing it must invalidate the original action.
+                try (OutputStream output = context.getContentResolver().openOutputStream(uri, "wt")) {
+                    assertNotNull(output);
+                    output.write(0);
+                }
+                requestInstall(web, expected);
+                await(web, "window.installResult==='APK_UNAVAILABLE'");
+            } finally {
+                setEmulatorInstallPermission(context, "default");
+            }
         } finally {
             context.getContentResolver().delete(uri, null, null);
             previous.delete();
         }
+    }
+
+    private static void requestInstall(WebView web, String digest) throws Exception {
+        evaluate(web, "window.installResult='pending';window.Capacitor.Plugins.ReachUpdates.install({sha256:'" + digest
+            + "'}).then(()=>window.installResult='closed',e=>window.installResult=e.code||'error');null");
+    }
+
+    private static void verifyInstaller(Context context, WebView web, String digest, String action, String name) throws Exception {
+        UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        requestInstall(web, digest);
+        long deadline = SystemClock.elapsedRealtime() + 20_000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+            if (root != null && String.valueOf(root.getPackageName()).endsWith(".packageinstaller")
+                && !root.findAccessibilityNodeInfosByText(action).isEmpty()) {
+                for (AccessibilityNodeInfo cancel : root.findAccessibilityNodeInfosByText("Cancel")) {
+                    if (!cancel.isClickable()) continue;
+                    ui.waitForIdle(300, 5_000);
+                    screenshot(context, name);
+                    assertTrue(cancel.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+                    await(web, "window.installResult==='closed'");
+                    return;
+                }
+            }
+            SystemClock.sleep(150);
+        }
+        throw new AssertionError("Missing system installer action: " + action);
+    }
+
+    private static void setEmulatorInstallPermission(Context context, String mode) throws Exception {
+        UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        String command = "appops set " + context.getPackageName() + " REQUEST_INSTALL_PACKAGES " + mode;
+        try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command))) {
+            assertEquals(0, input.readAllBytes().length);
+        }
+    }
+
+    private static void screenshot(Context context, String name) throws Exception {
+        Bitmap bitmap = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
+        assertNotNull(bitmap);
+        File target = new File(context.getExternalFilesDir(null), "verification-" + name + ".png");
+        try (FileOutputStream output = new FileOutputStream(target)) {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output));
+        } finally { bitmap.recycle(); }
     }
 
     private static String sha256(InputStream stream) throws Exception {

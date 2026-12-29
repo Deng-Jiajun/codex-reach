@@ -4,10 +4,10 @@ import type { ReachError } from './api';
 import type { Connection } from './types';
 
 type Download = { url: string; key: string; version: string; versionCode: number; bytes: number; sha256: string };
-type Transfer = { sha256: string; received: number; state: 'downloading' | 'saved' | 'failed'; error?: string };
+type Transfer = { sha256: string; received: number; state: 'downloading' | 'saved' | 'opening' | 'failed'; error?: string };
 const updates = registerPlugin<{
   download(options: Download): Promise<void>;
-  openDownloads(): Promise<void>;
+  install(options: { sha256: string }): Promise<void>;
   addListener(name: 'progress', callback: (event: { received: number }) => void): Promise<PluginListenerHandle>;
 }>('ReachUpdates');
 
@@ -61,8 +61,9 @@ function renderDownload(): void {
   if (!offer) return;
   const job = transfer?.sha256 === offer.sha256 ? transfer : undefined;
   const running = job?.state === 'downloading';
-  const saved = job?.state === 'saved';
-  title.textContent = saved ? '已保存到「下载」' : running
+  const opening = job?.state === 'opening';
+  const saved = job?.state === 'saved' || opening;
+  title.textContent = saved ? '下载完成' : running
     ? (job.received === offer.bytes ? '正在校验 APK' : '正在下载 APK') : '更新手机端 Reach';
   description.textContent = saved ? `Codex-Reach-${offer.version}.apk` : `${manifest.version} → ${offer.version}`;
   size.textContent = running ? '' : `${mb(offer.bytes)} MB`;
@@ -77,15 +78,25 @@ function renderDownload(): void {
   result.toggleAttribute('data-error', Boolean(job?.error));
   result.textContent = job?.error ?? '';
   button.hidden = running;
-  button.disabled = transfer?.state === 'downloading';
-  button.textContent = saved ? '查看下载' : job?.state === 'failed' ? '重新下载' : '下载 APK';
+  button.disabled = transfer?.state === 'downloading' || transfer?.state === 'opening';
+  button.textContent = opening ? '正在打开安装界面…' : saved ? '安装更新' : job?.state === 'failed' ? '重新下载' : '下载 APK';
 }
 
 button.addEventListener('click', async () => {
-  if (!offer || transfer?.state === 'downloading') return;
+  if (!offer || button.disabled) return;
   if (transfer?.sha256 === offer.sha256 && transfer.state === 'saved') {
-    try { await updates.openDownloads(); }
-    catch { transfer.error = '请在系统文件管理器的「下载」中打开安装包。'; renderDownload(); }
+    const job = transfer;
+    job.state = 'opening';
+    job.error = undefined;
+    renderDownload();
+    try {
+      await updates.install({ sha256: job.sha256 });
+      job.state = 'saved';
+    } catch (error) {
+      job.state = (error as { code?: string })?.code === 'APK_UNAVAILABLE' ? 'failed' : 'saved';
+      job.error = error instanceof Error ? error.message : '无法打开系统安装界面。';
+    }
+    renderDownload();
     return;
   }
   const target = offer;

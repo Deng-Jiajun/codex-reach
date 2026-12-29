@@ -1,6 +1,6 @@
 # Codex Reach
 
-手机通过 Tailscale 连接 Windows 电脑上的 Codex，查看同一批项目与对话，任务继续在电脑上执行。本版为 `0.6.17-preview`（Android `versionCode 27`），支持 Android 13 及以上。[版本记录](CHANGELOG.md)
+手机通过 Tailscale 连接 Windows 电脑上的 Codex，查看同一批项目与对话，任务继续在电脑上执行。本版为 `0.6.18-preview`（Android `versionCode 28`），支持 Android 13 及以上。[版本记录](CHANGELOG.md)
 
 ## 安装与连接
 
@@ -42,7 +42,8 @@ tailscale ip -4
 先停止旧服务并备份。将新版 `app` 文件夹和 `start-server.ps1` 放到原配置目录，保留 `server.json`、数据库和上传文件，启动新版服务。两端版本一致后才能继续收发消息。
 
 - 手机仍是 `0.6.16-preview` 或更早版本时，先手动覆盖安装一次新版 APK。无需卸载。
-- 手机已安装 `0.6.17-preview` 或后续版本时，电脑升级后点「连接设置」→「下载 APK」。进度条显示已下载大小和百分比。完成后点「查看下载」，打开安装包并按系统提示覆盖安装。
+- 手机已安装 `0.6.17-preview` 时，点「连接设置」→「下载 APK」。下载完成后点「查看下载」，打开本次的安装包并按系统提示覆盖安装。
+- 从 `0.6.18-preview` 起，下载完成后直接点「安装更新」，在 Android 系统界面确认。首次使用时，系统可能会提示允许 Codex Reach 安装未知应用。取消后可再次点「安装更新」。如果文件已被删除或更改，点「重新下载」。
 - 下载的是当前连接的电脑所带的配套版本。若电脑端较旧，先更新电脑服务。如果提示手动安装，请检查电脑端 `app` 目录里是否保留了同版 APK。
 
 验证包的 applicationId 为 `io.github.dengjiajun.codexreach.verification`。从 `0.2.2` 起，CI 使用固定 PKCS12 签名，后续版本可以覆盖安装并保留应用数据。`0.2.1` 及以前使用临时签名，首次切换需要卸载旧包，卸载会清除手机端缓存和草稿。

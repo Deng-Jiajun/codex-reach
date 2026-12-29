@@ -34,7 +34,7 @@ adb pull "/sdcard/Android/data/$package/files/verification-persist.png" artifact
 
 python3 scripts/apk-fixture.py "$apk" > artifacts/apk-fixture.txt 2>&1 &
 apk_pid=$!
-trap 'kill "$apk_pid"; adb logcat -d > artifacts/logcat.txt || true' EXIT
+trap 'adb exec-out screencap -p > artifacts/verification-update-failure.png; kill "$apk_pid"; adb logcat -d > artifacts/logcat.txt || true' EXIT
 previous=false
 if [[ -n "${UPGRADE_APK:-}" ]]; then
   adb push "$UPGRADE_APK" "/sdcard/Android/data/$package/files/update-baseline.apk"
@@ -52,6 +52,10 @@ expected_downloads=1
 if [[ "$previous" == true ]]; then expected_downloads=2; fi
 test "$(grep -cE 'GET /api/[^/]+/android\.apk HTTP/' artifacts/apk-fixture.txt)" -eq "$expected_downloads"
 adb pull "/sdcard/Android/data/$package/files/verification-update.png" artifacts/
+if [[ "$previous" == true ]]; then
+  adb pull "/sdcard/Android/data/$package/files/verification-install-permission.png" artifacts/
+  adb pull "/sdcard/Android/data/$package/files/verification-install-confirm.png" artifacts/
+fi
 kill "$apk_pid"
 trap 'adb logcat -d > artifacts/logcat.txt || true' EXIT
 

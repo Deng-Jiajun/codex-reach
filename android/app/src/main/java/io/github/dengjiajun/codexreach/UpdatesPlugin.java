@@ -1,6 +1,5 @@
 package io.github.dengjiajun.codexreach;
 
-import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -10,10 +9,12 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.MediaStore;
+import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import java.io.FileInputStream;
@@ -25,6 +26,7 @@ import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -34,6 +36,9 @@ import org.json.JSONObject;
 
 @CapacitorPlugin(name = "ReachUpdates")
 public class UpdatesPlugin extends Plugin {
+    private static final String APK_TYPE = "application/vnd.android.package-archive";
+    private record SavedApk(Uri uri, String sha256) {}
+    private SavedApk savedApk;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final PackageManager.PackageInfoFlags SIGNING =
         PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES);
@@ -58,7 +63,7 @@ public class UpdatesPlugin extends Plugin {
         });
     }
 
-    static Uri downloadApk(Context context, PackageInfo installed, JSONObject target, LongConsumer progress) throws Exception {
+    Uri downloadApk(Context context, PackageInfo installed, JSONObject target, LongConsumer progress) throws Exception {
         String version = target.getString("version");
         long versionCode = target.getLong("versionCode");
         long size = target.getLong("bytes");
@@ -70,7 +75,8 @@ public class UpdatesPlugin extends Plugin {
         URL url = new URL(origin, "/api/" + version + "/android.apk");
         File temporary = File.createTempFile("reach-update-", ".apk", context.getCacheDir());
         try {
-            fetch(url, target.getString("key"), size, target.getString("sha256"), temporary, progress);
+            String expected = target.getString("sha256");
+            fetch(url, target.getString("key"), size, expected, temporary, progress);
             PackageInfo candidate = context.getPackageManager().getPackageArchiveInfo(temporary.getPath(), SIGNING);
             if (candidate == null || !installed.packageName.equals(candidate.packageName)
                 || !version.equals(candidate.versionName) || versionCode != candidate.getLongVersionCode()
@@ -78,7 +84,9 @@ public class UpdatesPlugin extends Plugin {
                 || !Arrays.equals(installed.signingInfo.getApkContentsSigners(), candidate.signingInfo.getApkContentsSigners())) {
                 throw new UpdateError("安装包版本或签名不匹配，未保存。请检查电脑端安装包。");
             }
-            return save(context.getContentResolver(), temporary, "Codex-Reach-" + version + ".apk");
+            Uri uri = save(context.getContentResolver(), temporary, "Codex-Reach-" + version + ".apk");
+            savedApk = new SavedApk(uri, expected);
+            return uri;
         } finally {
             temporary.delete();
         }
@@ -113,17 +121,20 @@ public class UpdatesPlugin extends Plugin {
                     }
                 }
             }
-            String actual = String.format(Locale.ROOT, "%064x", new BigInteger(1, digest.digest()));
-            if (received != size || !expected.equals(actual)) throw new UpdateError("安装包校验失败，未保存。");
+            if (received != size || !expected.equals(hex(digest))) throw new UpdateError("安装包校验失败，未保存。");
         } finally {
             connection.disconnect();
         }
     }
 
+    private static String hex(MessageDigest digest) {
+        return String.format(Locale.ROOT, "%064x", new BigInteger(1, digest.digest()));
+    }
+
     private static Uri save(ContentResolver resolver, File file, String name) throws IOException {
         ContentValues values = new ContentValues();
         values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-        values.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+        values.put(MediaStore.Downloads.MIME_TYPE, APK_TYPE);
         values.put(MediaStore.Downloads.IS_PENDING, 1);
         Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
         if (uri == null) throw new UpdateError("无法创建下载文件。");
@@ -142,13 +153,43 @@ public class UpdatesPlugin extends Plugin {
         }
     }
 
-    @PluginMethod public void openDownloads(PluginCall call) {
-        try {
-            getActivity().startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS));
-            call.resolve();
-        } catch (ActivityNotFoundException error) {
-            call.reject("请从文件管理器打开下载目录。");
+    // The public Downloads entry can be changed or deleted between download and user confirmation.
+    private boolean matchesDownload(SavedApk apk) {
+        try (InputStream input = getContext().getContentResolver().openInputStream(apk.uri())) {
+            if (input == null) return false;
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[65536];
+            int count;
+            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+            return apk.sha256().equals(hex(digest));
+        } catch (IOException | SecurityException | NoSuchAlgorithmException error) {
+            return false;
         }
+    }
+
+    @PluginMethod public void install(PluginCall call) {
+        worker.execute(() -> {
+            SavedApk apk = savedApk;
+            if (apk == null || !apk.sha256().equals(call.getString("sha256")) || !matchesDownload(apk)) {
+                call.reject("安装包已失效，请重新下载。", "APK_UNAVAILABLE");
+                return;
+            }
+            // Only this plugin's verified download can be handed to the Android installer.
+            Intent intent = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(apk.uri(), APK_TYPE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getActivity().runOnUiThread(() -> {
+                try {
+                    startActivityForResult(call, intent, "installerClosed");
+                } catch (ActivityNotFoundException | SecurityException error) {
+                    call.reject("无法打开系统安装界面，请在系统「下载」中打开安装包。");
+                }
+            });
+        });
+    }
+
+    @ActivityCallback private void installerClosed(PluginCall call, ActivityResult result) {
+        if (call != null) call.resolve();
     }
 
     @Override protected void handleOnDestroy() { worker.shutdown(); }
