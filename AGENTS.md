@@ -16,6 +16,16 @@ Codex Reach 通过 Tailscale 为 Windows 上的现有 Codex App 提供 Android �
 
 手机端布局、手势、输入、附件或阅读交互任务读取项目内的 [codex-reach-mobile-ux](.agents/skills/codex-reach-mobile-ux/SKILL.md)。该 skill 提供设计与验证方法，功能规则以产品规格为准。
 
+## 发版与分支管理
+
+`main` 长期保留，跟进最新交付版本。用户确认按本流程发版时，依次执行以下步骤。用户只委托其中部分时，按指定范围执行。
+
+1. 从与远端同步的 `main` 创建临时分支 `build/<版本>`。版本号包含 `-preview`，例如 `build/0.6.18-preview`。核对手机和服务版本，递增 Android `versionCode`，完成本地验证后提交并推送
+2. 在该分支手动运行 [Android verification](.github/workflows/android-verification.yml)，将上次交付的固定签名构建运行 ID 填入 `upgrade_run_id`。确认旧 APK 下载、签名比对、覆盖安装、SQLite 数据保留和 Windows 构建均通过。`main` 的推送检查不含覆盖升级，不能替代这次验证
+3. 交付同一次成功构建的 APK 和 Windows 包，在长期保留的目录归档两包、SHA-256、构建提交和运行 ID。在 [CHANGELOG](CHANGELOG.md) 记录验证结果、构建链接和升级基线。若本次包含本机部署，先备份再部署并验证
+4. 将验收记录提交到发版分支。确认相对构建提交只增加了文档，若交付内容有变则重新构建验证。用 `git merge --ff-only` 将 `main` 快进到分支末端，在实际构建提交上打 `v<版本>` 标签，推送主干和标签。无法快进或已有标签指向其他提交时，保留现场并报告
+5. 核对远端主干和标签，确认主干包含发版分支、相关 CI 通过、交付材料已归档。检查临时工作树的本地改动、忽略文件和目录链接，保留仍需使用的内容。移除本次临时工作树，删除对应的本地及远端发版分支，主项目目录留在 `main`
+
 ## 接口与数据升级规则
 
 - Reach 手机端和 Windows 服务只维护当前发布版本的通信接口。变更路由、字段或行为时同步更新两端及对应测试，移除已替代的旧接口
