@@ -86,6 +86,10 @@ impl Queue {
     }
 
     pub fn add(&self, chat: &str, input: &crate::SendRequest) -> Result<()> {
+        ensure!(
+            input.options.steer_turn_id.is_none(),
+            "排队消息不能指定追加轮次"
+        );
         let db = self
             .0
             .lock()
@@ -170,6 +174,7 @@ impl Queue {
             "edit" => {
                 let prompt = input.prompt.as_ref().context("编辑队列缺少正文")?;
                 let options = input.options.as_ref().context("编辑队列缺少完整参数")?;
+                ensure!(options.steer_turn_id.is_none(), "排队消息不能指定追加轮次");
                 crate::validate_message(prompt, options)?;
                 db.execute("UPDATE queue SET prompt=?4,options=?5,status='queued',error=NULL,version=version+1 WHERE chat_id=?1 AND request_id=?2 AND status IN ('queued','failed') AND version=?3", params![chat,id,input.version,prompt,serde_json::to_string(options)?])?
             }
@@ -465,6 +470,33 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn queued_messages_cannot_be_retargeted_to_an_active_turn() {
+        let queue = Queue::open(FilePath::new(":memory:")).unwrap();
+        let mut input = crate::SendRequest {
+            request_id: "id".into(),
+            prompt: "next".into(),
+            options: TurnOptions {
+                steer_turn_id: Some("active".into()),
+                ..Default::default()
+            },
+        };
+        assert!(queue.add("chat", &input).is_err());
+        let options = std::mem::take(&mut input.options);
+        queue.add("chat", &input).unwrap();
+        let edit = Change {
+            action: "edit".into(),
+            version: 0,
+            prompt: Some("now".into()),
+            options: Some(options),
+        };
+        assert!(queue.edit("chat", "id", &edit).is_err());
+        let rows = queue.list(Some("chat")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].prompt, "next");
+        assert!(rows[0].options.steer_turn_id.is_none());
+    }
+
     #[test]
     fn pending_settings_guard_is_scoped_to_undelivered_items_in_this_chat() {
         let queue = Queue::open(FilePath::new(":memory:")).unwrap();

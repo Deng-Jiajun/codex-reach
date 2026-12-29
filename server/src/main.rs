@@ -173,8 +173,10 @@ impl AppState {
                 break;
             }
         }
-        if options.steer_turn_id.is_some() {
-            return Err(NotDispatched("当前桌面无法立即追加，请选择排队到下一轮".into()).into());
+        if let Some(turn) = &options.steer_turn_id {
+            return self
+                .relay_follow_up(chat_id, turn, prompt, request_id, &options)
+                .await;
         }
         if next_turn_only
             || options.expected_permission.is_some()

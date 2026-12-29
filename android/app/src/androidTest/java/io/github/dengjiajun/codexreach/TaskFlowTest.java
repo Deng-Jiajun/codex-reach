@@ -76,6 +76,7 @@ public class TaskFlowTest {
             verifyQueueAttachments(webView);
             control("desktop-only");
             await(webView, "document.querySelector('#messages').textContent.includes('DESKTOP_HISTORY_REFRESHED') && document.querySelector('#chat-state').dataset.status==='active' && document.querySelector('#send-mode-button').hidden && document.querySelector('#send-button').getAttribute('aria-label')==='排队到下一轮'");
+            verifyDesktopFollowUp(webView);
             evaluate(webView, "document.querySelector('#message-input').value=''; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); null");
             assertEquals("true", evaluate(webView, "document.querySelector('#send-button').dataset.action==='send' && document.querySelector('#send-button').disabled"));
             control("restore-control");
@@ -202,6 +203,34 @@ public class TaskFlowTest {
         assertEquals(3, switchedBack.getJSONArray("settingsRequests").length());
         assertEquals("medium", switchedBack.getJSONArray("settingsRequests").getJSONObject(2).getString("thinking"));
         assertEquals(2, switchedBack.getJSONArray("parameterRequests").length());
+    }
+
+    private void verifyDesktopFollowUp(WebView webView) throws Exception {
+        control("reveal-turn");
+        await(webView, "!document.querySelector('#send-mode-button').hidden && document.querySelector('#send-button').getAttribute('aria-label')==='立即追加'");
+        evaluate(webView, "document.querySelector('#send-mode-button').click(); [...document.querySelectorAll('.send-mode-dialog[open] .menu-actions button')].find(b=>b.textContent.startsWith('排队到下一轮')).click(); document.querySelector('#send-button').click(); null");
+        await(webView, "document.querySelector('#delivery-note').hidden && !document.querySelector('#queue-button').hidden && !document.querySelector('#message-input').value");
+        JSONObject queue = new JSONObject(request("/control/mobile-stats", "GET")).getJSONObject("queues");
+        JSONObject item = queue.getJSONArray("fixture-task").getJSONObject(1);
+        assertEquals("待发送草稿", item.getString("prompt"));
+        assertEquals("queued", item.getString("status"));
+        assertTrue(!item.getJSONObject("options").has("steerTurnId"));
+        assertEquals(0, stats().getJSONArray("followUps").length());
+
+        evaluate(webView, "document.querySelector('#message-input').value='同轮追加 <A> & B'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#send-mode-button').click(); [...document.querySelectorAll('.send-mode-dialog[open] .menu-actions button')].find(b=>b.textContent.startsWith('立即追加')).click(); document.querySelector('#send-button').click(); document.querySelector('#send-button').click(); null");
+        await(webView, "document.querySelector('#delivery-note').hidden && !document.querySelector('#message-input').value && [...document.querySelectorAll('#messages article.user .message-content')].filter(m=>m.textContent==='同轮追加 <A> & B').length===1");
+        JSONObject sent = stats();
+        assertEquals(1, sent.getJSONArray("followUps").length());
+        JSONObject followUp = sent.getJSONArray("followUps").getJSONObject(0);
+        assertEquals("task-turn-1", followUp.getString("steerTurnId"));
+        assertEquals("同轮追加 <A> & B", followUp.getString("prompt"));
+        assertEquals(0, sent.getJSONArray("parameterRequests").length());
+        assertEquals("true", evaluate(webView, "document.querySelector('#chat-state').dataset.status==='active' && document.querySelector('#send-button').disabled && document.querySelector('#send-mode-button').hidden"));
+        evaluate(webView, "document.querySelector('#queue-button').click(); null");
+        await(webView, "document.querySelector('.queue-excerpt')?.textContent==='待发送草稿'");
+        evaluate(webView, "[...document.querySelectorAll('.queue-actions button')].find(button=>button.textContent==='取消').click(); null");
+        await(webView, "!document.querySelector('.queue-item')");
+        evaluate(webView, "document.querySelector('dialog[open] .dialog-close').click(); null");
     }
 
     private void verifyQueueAttachments(WebView webView) throws Exception {

@@ -321,12 +321,16 @@ pub(crate) fn message(item: &Value) -> Option<Message> {
                 ) =>
         {
             let output = output_text(&item["output"]);
+            // The desktop escapes XML text inside the delegation envelope.
+            // Decode once, after isolating input, so a literal "&lt;" survives.
             let body = output
                 .split_once("<input>")?
                 .1
                 .rsplit_once("</input>")?
                 .0
-                .to_owned();
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
             ("user", body)
         }
         "commandExecution" => (
@@ -1106,6 +1110,41 @@ mod tests {
         let rendered = message(&item).unwrap();
         assert_eq!(rendered.kind, "user");
         assert_eq!(rendered.text, "追加输入");
+    }
+
+    #[test]
+    fn relayed_follow_up_is_a_single_visible_message_in_the_original_turn() {
+        let page = json!({"data":[
+            {"turnId":"a","item":{"id":"reply","type":"agentMessage","text":"done","phase":"final_answer"}},
+            {"turnId":"a","item":{"id":"follow","type":"functionCallOutput","namespace":"codex_app","name":"send_message_to_thread",
+                "output":{"text":"<codex_delegation>\n  <source_thread_id>source</source_thread_id>\n  <input>改用 &lt;X&gt; &amp; &amp;lt; &lt;/input&gt;</input>\n</codex_delegation>"}}},
+            {"turnId":"a","item":{"id":"progress","type":"agentMessage","text":"working","phase":"commentary"}},
+            {"turnId":"a","item":{"id":"start","type":"userMessage","content":[{"type":"text","text":"start"}]}}
+        ]});
+        let turns = history_turns(&page);
+        assert_eq!(turns.len(), 1);
+        let messages = &turns[0].messages;
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[2].kind, "user");
+        assert_eq!(messages[2].id, "follow");
+        assert_eq!(messages[2].text, "改用 <X> & &lt; </input>");
+    }
+
+    #[test]
+    fn relayed_annotations_and_question_answers_survive_desktop_escaping() {
+        let relay = |input: &str| {
+            message(&json!({"type":"functionCallOutput","namespace":"codex_app","name":"send_message_to_thread",
+            "output":format!("<codex_delegation><input>{input}</input></codex_delegation>")})).unwrap()
+        };
+        let annotation = relay(
+            "# Response annotations:\n\n&lt;response-annotations&gt;\n[{\"text\":\"A &amp; B\"}]\n&lt;/response-annotations&gt;\n\n## My request:\n试试 &lt;C&gt;",
+        );
+        assert_eq!(annotation.text, "试试 <C>");
+        assert_eq!(annotation.response_annotations[0]["text"], "A & B");
+        let answer = relay(
+            "&lt;send_user_message_question_reply&gt;\n[{\"questionItemId\":\"q\",\"question\":\"选哪个？\",\"answer\":\"A &amp; B\"}]\n&lt;/send_user_message_question_reply&gt;",
+        );
+        assert_eq!(answer.question_replies[0]["answer"], "A & B");
     }
 
     #[test]

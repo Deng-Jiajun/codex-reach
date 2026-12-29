@@ -16,6 +16,7 @@ import { groupThreads, threadTitle, threadProject, directoryKey, type Grouping }
 import { openReader } from './reader';
 import { openContextPicker, bindMention } from './context-picker';
 import { openQueue, type QueueItem } from './queue';
+import { planSend, type SendMode } from './send-mode';
 import { openChanges, openDeletion } from './organization';
 import { connectNotifications, initializeNotifications, openNotificationSettings, type TaskEvent } from './notifications';
 import { annotationPrompt, createSelectionToolbar, openAnnotation, openAnnotationDetail, renderAnnotations } from './chat-actions';
@@ -23,7 +24,7 @@ import type { Connection, EditableTurn, HistoryPage, LiveView, Message, ModelCho
 import './style.css';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-let sendMode: 'immediate' | 'queue' = 'immediate';
+let sendMode: SendMode = 'immediate';
 const views = ['connection', 'inbox', 'chat'] as const;
 for (const [id, glyph, label] of [
   ['search-button', 'search', '搜索对话和项目'],
@@ -94,6 +95,7 @@ let runtimeStatus: string | null = null;
 let canControl = false;
 let runtimeChecked = false;
 let activeTurnId: string | null = null;
+let lastFollowUpTurn: string | null = null;
 let turnOptions: TurnOptions = {};
 let modelChoices: ModelChoice[] = [];
 let selectedPinned: boolean | undefined;
@@ -276,7 +278,7 @@ function openSettings(): void {
     if (current !== client || currentView !== 'connection') return;
     details.textContent = [
       `Reach ${info.version}`, `桌面 ${info.desktopVersion ?? '未知'}`, `CLI ${info.cliVersion ?? '未知'}`,
-      info.controlConnected ? '控制通道已连接' : '控制通道不可用，可查看状态和排队',
+      info.controlConnected ? '控制通道已连接' : '控制通道不可用，运行中仍可追加文字或排队',
       info.monitorHealthy ? '提醒监控正常' : '提醒监控异常',
     ].join(' · ');
   }).catch(error => {
@@ -1336,22 +1338,40 @@ element('accept-prediction').addEventListener('click', () => {
   messageInput.focus({ preventScroll: true });
 });
 
+function messageOptions(): TurnOptions {
+  return { ...turnOptions, skills: selectedSkills.map(({ name, path }) => ({ name, path })), attachments: selectedFiles, threadRefs: selectedThreads };
+}
+
+function sendPlan(options: TurnOptions, mode: SendMode) {
+  return planSend({ status: runtimeStatus ?? undefined, activeTurnId, control: canControl, waiting: liveWaiting }, options, mode);
+}
+
 function renderSendButton(): void {
   const uploading = Boolean(client && selected && uploadCount(client, storageKey('attachments', selected.id)));
   const hasContent = Boolean(messageInput.value.trim() || selectedFiles.length || selectedSkills.length || selectedThreads.length || selectedAnnotations.length || uploading);
   updatePrediction(hasContent);
   const stopping = canControl && runtimeStatus === 'active' && !hasContent;
+  const plan = sendPlan(messageOptions(), sendMode);
   sendButton.dataset.action = stopping ? 'stop' : 'send';
   if (stopping) {
     setIcon(sendButton, 'stop', stopOperation ? '正在停止' : '停止任务');
     sendButton.disabled = !connected || !activeTurnId || Boolean(stopOperation);
   } else {
-    const queued = runtimeStatus === 'active' && (!canControl || sendMode === 'queue');
+    const { queued } = plan;
     setIcon(sendButton, queued ? 'queue' : 'send', queued ? '排队到下一轮' : runtimeStatus === 'active' ? '立即追加' : '发送');
     sendButton.disabled = !connected || !runtimeChecked || Boolean(pending) || Boolean(stopOperation) || Boolean(interaction)
       || !hasContent || uploading;
   }
-  element('send-mode-button').hidden = !canControl || runtimeStatus !== 'active' || !hasContent;
+  element('send-mode-button').hidden = !plan.canChoose || !hasContent;
+  const activity = element('activity');
+  let activityText = '正在处理…';
+  if (runtimeStatus === null && liveRequests.length) activityText = '等待电脑端重新同步请求…';
+  else if (liveWaiting) activityText = canControl ? '等待处理请求' : '请在电脑端处理待办请求';
+  else if (plan.queueOnly) activityText = plan.queueOnly;
+  else if (plan.queued && hasContent) activityText = '正在处理 · 发送将排到下一轮';
+  else if (!hasContent && activeTurnId && activeTurnId === lastFollowUpTurn) activityText = '追问已提交 · 正在处理…';
+  if (activity.textContent !== activityText) activity.textContent = activityText;
+  activity.hidden = !connected || (!liveWaiting && runtimeStatus !== 'active' && !liveRequests.length);
 }
 
 function renderChat(forceBottom = false): void {
@@ -1438,11 +1458,6 @@ function renderChat(forceBottom = false): void {
     canResolve: connected && runtimeStatus !== null,
     onSubmit: (request, response) => void submitResponse(request, response), onResolve: () => { clearInteraction(); renderChat(); },
   });
-  const activity = element('activity');
-  activity.textContent = runtimeStatus === null && liveRequests.length ? '等待电脑端重新同步请求…'
-    : liveWaiting ? (canControl ? '等待处理请求' : '请在电脑端处理待办请求')
-    : canControl ? '正在处理…' : '正在处理 · 发送将排到下一轮';
-  activity.hidden = !connected || (!liveWaiting && runtimeStatus !== 'active' && !liveRequests.length);
   renderSendButton();
   const queuedCount = queueItems.filter(item => !['accepted', 'cancelled'].includes(item.status)).length;
   setIcon(element('queue-button'), 'queue', `待发队列（${queuedCount}）`);
@@ -1613,6 +1628,7 @@ async function checkReceipt(token: number): Promise<void> {
     }
     pending = null;
     if (request.queued) { inform('已保存到电脑待发队列'); void refreshQueue(); }
+    else if (request.options?.steerTurnId) lastFollowUpTurn = request.options.steerTurnId;
     else if (receipt.result?.delivered) inform('已发送');
     localStorage.removeItem(storageKey('pending', chatId));
     revision = null;
@@ -1641,7 +1657,7 @@ element('send-mode-button').addEventListener('click', () => {
   const menu = menuDialog('发送方式');
   menu.dialog.classList.add('send-mode-dialog');
   for (const [value, name, glyph, detail] of [
-    ['immediate', '立即追加', 'send', '将这条消息加入当前正在执行的任务'],
+    ['immediate', '立即追加', 'send', '在本轮处理，可能需要等当前工具执行完'],
     ['queue', '排队到下一轮', 'queue', '当前任务结束后发送这条消息'],
   ] as const) {
     const button = document.createElement('button'); button.type = 'button'; button.className = 'quiet';
@@ -1670,7 +1686,7 @@ async function sendMessage(): Promise<void> {
   if (sendButton.disabled) return;
   if (sendButton.dataset.action === 'stop') { await stopTask(); return; }
   if (client && selected && uploadCount(client, storageKey('attachments', selected.id))) return;
-  await sendPrompt(messageInput.value, { ...turnOptions, skills: selectedSkills.map(({ name, path }) => ({ name, path })), attachments: selectedFiles, threadRefs: selectedThreads }, undefined, selectedAnnotations, runtimeStatus === 'active' && (!canControl || sendMode === 'queue'));
+  await sendPrompt(messageInput.value, messageOptions(), undefined, selectedAnnotations);
 }
 
 async function submitQuestionReplies(replies: QuestionReply[]): Promise<void> {
@@ -1683,12 +1699,13 @@ async function submitQuestionReplies(replies: QuestionReply[]): Promise<void> {
   await sendPrompt(prompt, turnOptions, replies);
 }
 
-async function sendPrompt(prompt: string, options: TurnOptions, replies?: QuestionReply[], annotations: ResponseAnnotation[] = [], queued = false): Promise<void> {
+async function sendPrompt(prompt: string, options: TurnOptions, replies?: QuestionReply[], annotations: ResponseAnnotation[] = []): Promise<void> {
   if (!selected || !client || !connected || !runtimeChecked || pending || stopOperation || interaction || (!prompt.trim() && !options.attachments?.length && !options.skills?.length && !options.threadRefs?.length && !annotations.length)) return;
   const id = selected.id;
   const token = generation;
-  if (!canControl && runtimeStatus === 'active') queued = true;
-  if (!queued && canControl && runtimeStatus === 'active' && activeTurnId) options = { ...options, steerTurnId: activeTurnId };
+  const { queued, steerTurnId } = sendPlan(options, replies ? 'immediate' : sendMode);
+  if (steerTurnId) options = { ...options, steerTurnId };
+  lastFollowUpTurn = null;
   const request = { requestId: crypto.randomUUID(), prompt, options, questionReplies: replies, annotations: [...annotations], queued };
   inform();
   pending = request;

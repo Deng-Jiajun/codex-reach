@@ -45,7 +45,7 @@ def initial_task_state():
         "requests": {}, "created": None, "createCount": 0,
         "parameterRequests": [], "predictionRequests": [], "stopRequests": [], "stopMismatches": 0,
         "task": None, "holdTaskLive": False,
-        "desktopOnly": False, "writerHeld": False, "settingsRequests": [],
+        "desktopOnly": False, "hideTurn": False, "followUps": [], "writerHeld": False, "settingsRequests": [],
         "holdInitial": True, "holdOlder": True,
         "initialReads": 0, "olderReads": 0, "loadingLiveReads": 0,
         "loadingRevision": 1,
@@ -324,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/control/stats":
             with condition:
                 self.reply({"sends": len(state["requests"]), **{
-                    key: task_state[key] for key in ["created", "createCount", "settingsRequests", "parameterRequests", "predictionRequests", "stopRequests",
+                    key: task_state[key] for key in ["created", "createCount", "settingsRequests", "followUps", "parameterRequests", "predictionRequests", "stopRequests",
                         "stopMismatches", "initialReads", "olderReads", "loadingLiveReads"]
                 }})
             return
@@ -496,6 +496,8 @@ class Handler(BaseHTTPRequestHandler):
                 result["control"] = result.get("available", False)
                 if url.path == "/api/threads/fixture-task/live" and task_state["desktopOnly"]:
                     result["control"] = False
+                    if task_state["hideTurn"]:
+                        result["activeTurnId"] = None
                     for field in ("turns", "complete", "revision"):
                         result.pop(field)
             self.reply(result)
@@ -558,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply({"ok": True})
             return
         if self.path in ("/control/tasks-reset", "/control/release-initial", "/control/release-older", "/control/loading-pulse", "/control/advance-task",
-                         "/control/desktop-only", "/control/restore-control", "/control/hold-writer", "/control/release-writer"):
+                         "/control/desktop-only", "/control/reveal-turn", "/control/restore-control", "/control/hold-writer", "/control/release-writer"):
             with condition:
                 if self.path == "/control/tasks-reset":
                     task_state.clear()
@@ -572,9 +574,12 @@ class Handler(BaseHTTPRequestHandler):
                     task_state["loadingRevision"] += 1
                 elif self.path in ("/control/hold-writer", "/control/release-writer"):
                     task_state["writerHeld"] = self.path == "/control/hold-writer"
+                elif self.path == "/control/reveal-turn":
+                    task_state["hideTurn"] = False
                 elif self.path in ("/control/desktop-only", "/control/restore-control"):
                     task_state["desktopOnly"] = self.path == "/control/desktop-only"
                     task = task_state["task"]
+                    task_state["hideTurn"] = task_state["desktopOnly"] and task["status"] == "active"
                     if task_state["desktopOnly"]:
                         task["turns"][-1]["messages"].append({"id": "desktop-only-history", "kind": "assistant",
                             "text": "DESKTOP_HISTORY_REFRESHED" if task["status"] == "active" else "DESKTOP_IDLE_REFRESHED",
@@ -753,6 +758,15 @@ class Handler(BaseHTTPRequestHandler):
                     task["revision"] += 1
                     task_state["holdTaskLive"] = False
                     result = {"ok": True, "interruptedTurnId": interrupted}
+                elif "steerTurnId" in request:
+                    task = task_state["task"]
+                    if task_state["hideTurn"] or task["status"] != "active" or request["steerTurnId"] != task["activeTurnId"]:
+                        self.reply({"error": "Unexpected follow-up target"}, 409)
+                        return
+                    task_state["followUps"].append(request)
+                    task["turns"][-1]["messages"].append({"id": request_id, "kind": "user", "text": request["prompt"], "phase": None})
+                    task["revision"] += 1
+                    result = {"threadId": "fixture-task", "turnId": task["activeTurnId"]}
                 else:
                     task = task_state["task"]
                     task_state["parameterRequests"].append(request)
