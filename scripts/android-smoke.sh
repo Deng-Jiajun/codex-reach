@@ -34,8 +34,17 @@ adb pull "/sdcard/Android/data/$package/files/verification-persist.png" artifact
 
 python3 scripts/apk-fixture.py "$apk" > artifacts/apk-fixture.txt 2>&1 &
 apk_pid=$!
-trap 'adb exec-out screencap -p > artifacts/verification-update-failure.png; kill "$apk_pid"; adb logcat -d > artifacts/logcat.txt || true' EXIT
 previous=false
+finish_update_test() {
+  kill "$apk_pid"
+  # Android kills the app on revocation. Wait until the test runner has reported its result.
+  if [[ "$previous" == true ]]; then
+    adb shell appops set "$package" REQUEST_INSTALL_PACKAGES default
+    adb shell appops get "$package" REQUEST_INSTALL_PACKAGES > artifacts/install-permission-after.txt
+    if grep -q 'REQUEST_INSTALL_PACKAGES: allow' artifacts/install-permission-after.txt; then return 1; fi
+  fi
+}
+trap 'adb exec-out screencap -p > artifacts/verification-update-failure.png; finish_update_test; adb logcat -d > artifacts/logcat.txt || true' EXIT
 if [[ -n "${UPGRADE_APK:-}" ]]; then
   adb push "$UPGRADE_APK" "/sdcard/Android/data/$package/files/update-baseline.apk"
   previous=true
@@ -56,8 +65,8 @@ if [[ "$previous" == true ]]; then
   adb pull "/sdcard/Android/data/$package/files/verification-install-permission.png" artifacts/
   adb pull "/sdcard/Android/data/$package/files/verification-install-confirm.png" artifacts/
 fi
-kill "$apk_pid"
 trap 'adb logcat -d > artifacts/logcat.txt || true' EXIT
+finish_update_test
 
 python3 scripts/chat-fixture.py > artifacts/chat-fixture.txt 2>&1 &
 fixture_pid=$!

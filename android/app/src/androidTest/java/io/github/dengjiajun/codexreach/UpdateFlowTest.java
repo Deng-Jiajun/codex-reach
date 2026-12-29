@@ -95,20 +95,16 @@ public class UpdateFlowTest {
             await(web, "window.installResult==='APK_UNAVAILABLE'");
             assertFalse(manager.canRequestPackageInstalls());
             verifyInstaller(context, web, expected, "Settings", "install-permission");
-            try {
-                setEmulatorInstallPermission(context, "allow");
-                assertTrue(manager.canRequestPackageInstalls());
-                verifyInstaller(context, web, expected, "Update", "install-confirm");
-                // The downloaded file is public. Replacing it must invalidate the original action.
-                try (OutputStream output = context.getContentResolver().openOutputStream(uri, "wt")) {
-                    assertNotNull(output);
-                    output.write(0);
-                }
-                requestInstall(web, expected);
-                await(web, "window.installResult==='APK_UNAVAILABLE'");
-            } finally {
-                setEmulatorInstallPermission(context, "default");
+            allowEmulatorInstallRequests(context);
+            assertTrue(manager.canRequestPackageInstalls());
+            verifyInstaller(context, web, expected, "Update", "install-confirm");
+            // The downloaded file is public. Replacing it must invalidate the original action.
+            try (OutputStream output = context.getContentResolver().openOutputStream(uri, "wt")) {
+                assertNotNull(output);
+                output.write(0);
             }
+            requestInstall(web, expected);
+            await(web, "window.installResult==='APK_UNAVAILABLE'");
         } finally {
             context.getContentResolver().delete(uri, null, null);
             previous.delete();
@@ -142,9 +138,9 @@ public class UpdateFlowTest {
         throw new AssertionError("Missing system installer action: " + action);
     }
 
-    private static void setEmulatorInstallPermission(Context context, String mode) throws Exception {
+    private static void allowEmulatorInstallRequests(Context context) throws Exception {
         UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
-        String command = "appops set " + context.getPackageName() + " REQUEST_INSTALL_PACKAGES " + mode;
+        String command = "appops set " + context.getPackageName() + " REQUEST_INSTALL_PACKAGES allow";
         try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command))) {
             assertEquals(0, input.readAllBytes().length);
         }
