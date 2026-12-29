@@ -42,3 +42,47 @@ test('old, missing or mismatched service versions prevent writes and allow recon
   await client.request('/threads', 'POST', {});
   assert.equal(writes, 1);
 });
+
+test('only a newer paired Android build can offer a download, while business writes stay blocked', async t => {
+  const apk = { bytes: 20480000, sha256: 'a'.repeat(64) };
+  const next = { version: '1.0.0-preview', androidVersionCode: manifest.androidVersionCode + 1, apk };
+  let reply = next;
+  let status = 412;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, base + '/status');
+    assert.equal(options.method, 'GET');
+    return Response.json({ error: '版本不匹配', ...reply }, { status });
+  });
+  const client = new ReachClient(connection);
+  reply = { ...next, apk: { ...apk, url: 'https://other.invalid' } };
+  await assert.rejects(client.request('/threads', 'POST', {}), error => {
+    assert.equal(error.status, 412);
+    assert.deepEqual(error.release, next);
+    return true;
+  });
+  for (reply of [
+    {}, { ...next, apk: null }, { ...next, version: manifest.version },
+    { ...next, version: '../other' }, { ...next, androidVersionCode: manifest.androidVersionCode },
+    { ...next, androidVersionCode: manifest.androidVersionCode - 1 },
+    { ...next, apk: { ...apk, bytes: 0 } }, { ...next, apk: { ...apk, sha256: '' } },
+  ]) {
+    await assert.rejects(client.request('/threads', 'POST', {}), error =>
+      error instanceof ReachError && error.status === 412 && !error.release?.apk);
+  }
+  status = 401;
+  reply = next;
+  await assert.rejects(client.getStatus(), error => error.status === 401 && !error.release);
+});
+
+test('a version change invalidates an already checked client until the next successful status check', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url);
+    if (calls.length === 1) return Response.json({ version: manifest.version, serverId: 'test' });
+    return Response.json({ version: '1.0.0-preview', androidVersionCode: manifest.androidVersionCode + 1 }, { status: 412 });
+  });
+  const client = new ReachClient(connection);
+  await assert.rejects(client.request('/projects'), error => error.status === 412);
+  await assert.rejects(client.request('/threads', 'POST', {}), error => error.status === 412);
+  assert.deepEqual(calls, [base + '/status', base + '/projects', base + '/status']);
+});

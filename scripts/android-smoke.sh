@@ -32,6 +32,25 @@ done
 adb pull "/sdcard/Android/data/$package/files/verification-write.png" artifacts/
 adb pull "/sdcard/Android/data/$package/files/verification-persist.png" artifacts/
 
+python3 scripts/apk-fixture.py "$apk" > artifacts/apk-fixture.txt 2>&1 &
+apk_pid=$!
+trap 'kill "$apk_pid"; adb logcat -d > artifacts/logcat.txt || true' EXIT
+previous=false
+if [[ -n "${UPGRADE_APK:-}" ]]; then
+  adb push "$UPGRADE_APK" "/sdcard/Android/data/$package/files/update-baseline.apk"
+  previous=true
+fi
+adb shell am force-stop "$package"
+adb shell am instrument -w -r \
+  -e class io.github.dengjiajun.codexreach.UpdateFlowTest \
+  -e previous "$previous" \
+  "$package.test/androidx.test.runner.AndroidJUnitRunner" \
+  | tee artifacts/instrumentation-update.txt
+grep -q 'OK (1 test)' artifacts/instrumentation-update.txt
+adb pull "/sdcard/Android/data/$package/files/verification-update.png" artifacts/
+kill "$apk_pid"
+trap 'adb logcat -d > artifacts/logcat.txt || true' EXIT
+
 python3 scripts/chat-fixture.py > artifacts/chat-fixture.txt 2>&1 &
 fixture_pid=$!
 trap 'kill "$fixture_pid"; adb logcat -d > artifacts/logcat.txt || true' EXIT

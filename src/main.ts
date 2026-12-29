@@ -3,6 +3,7 @@ import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { renderMarkdown, copyText, sourceText, sourceRange, rangeOffsets } from './message-content';
 import { ReachClient, ReachError } from './api';
+import { clearVersionPanel, showVersionPanel } from './version-panel';
 import { ChatCache } from './cache';
 import { mergeHistory, mergeTail, prependHistory } from './sync';
 import { groupMessages, groupProcessMessages, type MessageGroup, type ProcessGroup } from './transcript';
@@ -51,6 +52,7 @@ const notice = element<HTMLParagraphElement>('notice');
 const urlInput = element<HTMLInputElement>('server-url');
 const keyInput = element<HTMLInputElement>('server-key');
 const connectButton = element<HTMLButtonElement>('connect-button');
+const serverDetails = element('server-details');
 const refreshIndicator = element('refresh-indicator');
 let inboxRefreshing = false;
 const projectFilter = element<HTMLSelectElement>('project-filter');
@@ -226,6 +228,7 @@ function renderConnection(): void {
     badge.dataset.connected = String(connected);
   }
   element('reconnect-notice').hidden = !connection || connected || currentView === 'connection';
+  element('reconnect-button').textContent = mismatch ? '连接设置' : '立即重连';
   element('reconnect-text').textContent = mismatch ? errorText(connectionError) : `正在重连，当前内容和草稿已保留。${errorText(connectionError)}`;
   element<HTMLButtonElement>('new-chat-button').disabled = !connected;
 }
@@ -260,6 +263,18 @@ function resumeChat(): void {
   });
 }
 
+function clearConnectionFeedback(): void {
+  clearVersionPanel();
+  serverDetails.hidden = true;
+  inform();
+}
+
+function showConnectionError(error: unknown, target?: Connection): void {
+  clearConnectionFeedback();
+  if (target && versionMismatch(error)) showVersionPanel(error, target);
+  else inform(errorText(error));
+}
+
 function openSettings(): void {
   if (currentView === 'connection') return;
   settingsReturnView = currentView;
@@ -268,21 +283,22 @@ function openSettings(): void {
   stopUpdates();
   urlInput.value = connection?.url ?? '';
   keyInput.value = connection?.key ?? '';
+  clearConnectionFeedback();
   showView('connection');
-  const details = element('server-details');
+  const attempt = ++connectionAttempt;
   const current = client;
-  details.hidden = !current;
   if (!current) return;
-  details.textContent = '正在检查电脑端…';
+  serverDetails.hidden = false;
+  serverDetails.textContent = '正在检查电脑端…';
   void current.getStatus().then(info => {
-    if (current !== client || currentView !== 'connection') return;
-    details.textContent = [
+    if (attempt !== connectionAttempt || current !== client || currentView !== 'connection') return;
+    serverDetails.textContent = [
       `Reach ${info.version}`, `桌面 ${info.desktopVersion ?? '未知'}`, `CLI ${info.cliVersion ?? '未知'}`,
       info.controlConnected ? '控制通道已连接' : '控制通道不可用，运行中仍可追加文字或排队',
       info.monitorHealthy ? '提醒监控正常' : '提醒监控异常',
     ].join(' · ');
   }).catch(error => {
-    if (current === client && currentView === 'connection') details.textContent = errorText(error);
+    if (attempt === connectionAttempt && current === client && currentView === 'connection') showConnectionError(error, current.connection);
   });
 }
 
@@ -293,7 +309,7 @@ function closeSettings(): void {
   connectButton.textContent = '连接';
   const destination = settingsReturnView;
   settingsReturnView = null;
-  inform();
+  clearConnectionFeedback();
   showView(destination);
   if (destination === 'chat') {
     scroll.scrollTop = settingsScrollTop;
@@ -411,15 +427,17 @@ async function loadThreadReference(id: string, token: number): Promise<void> {
 
 async function connect(): Promise<void> {
   const attempt = ++connectionAttempt;
+  clearConnectionFeedback();
   connectButton.disabled = true;
   connectButton.textContent = '连接中…';
   inform('正在连接电脑…');
+  let candidate: Connection | undefined;
   try {
     const url = new URL(urlInput.value.trim());
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/') {
       throw new Error('请填写 http://主机:端口 或 https://主机:端口');
     }
-    const candidate: Connection = { url: url.origin, key: keyInput.value.trim(), serverId: '' };
+    candidate = { url: url.origin, key: keyInput.value.trim(), serverId: '' };
     const nextClient = new ReachClient(candidate);
     const status = await nextClient.getStatus();
     if (attempt !== connectionAttempt) return;
@@ -457,7 +475,7 @@ async function connect(): Promise<void> {
     void resumeCreation();
   } catch (error) {
     if (attempt !== connectionAttempt) return;
-    inform(errorText(error));
+    showConnectionError(error, candidate);
   } finally {
     if (attempt === connectionAttempt) {
       connectButton.disabled = false;
@@ -2298,6 +2316,12 @@ async function submitEdit(): Promise<void> {
 }
 
 element('connection-form').addEventListener('submit', event => { event.preventDefault(); void connect(); });
+element('connection-form').addEventListener('input', () => {
+  ++connectionAttempt;
+  connectButton.disabled = false;
+  connectButton.textContent = '连接';
+  clearConnectionFeedback();
+});
 element('new-chat-button').addEventListener('click', () => void openNewChat());
 element('new-chat-form').addEventListener('submit', event => { event.preventDefault(); void createChat(); });
 element('create-empty-chat').addEventListener('click', () => {
@@ -2510,7 +2534,8 @@ element('source-thread').addEventListener('click', () => {
   else if (selected) void loadThreadReference(selected.id, generation);
 });
 element('reconnect-button').addEventListener('click', () => {
-  if (currentView === 'chat') resumeChat();
+  if (versionMismatch(connectionError)) openSettings();
+  else if (currentView === 'chat') resumeChat();
   else void refreshInbox();
 });
 element('retry-history').addEventListener('click', () => {

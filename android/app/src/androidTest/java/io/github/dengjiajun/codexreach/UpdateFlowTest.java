@@ -1,0 +1,118 @@
+package io.github.dengjiajun.codexreach;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.SystemClock;
+import android.webkit.WebView;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.math.BigInteger;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+@RunWith(AndroidJUnit4.class)
+public class UpdateFlowTest {
+    private static final String SERVER = "http://10.0.2.2:4321";
+
+    @Test public void checksUpdateProgressAndPackageIdentity() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            AtomicReference<WebView> view = new AtomicReference<>();
+            scenario.onActivity(activity -> view.set(activity.getBridge().getWebView()));
+            WebView web = view.get();
+            await(web, "document.querySelector('#connect-button')?.disabled===false && !document.querySelector('#connection-view').hidden");
+            evaluate(web, "document.querySelector('#server-url').value='" + SERVER + "';"
+                + "document.querySelector('#server-key').value='fixture';document.querySelector('#connection-form').requestSubmit();null");
+            await(web, "!document.querySelector('#version-panel').hidden && !document.querySelector('#apk-button').hidden");
+            assertEquals("true", evaluate(web, "document.querySelector('#server-details').hidden && document.querySelector('#notice').hidden"
+                + " && !document.body.innerText.includes('VERSION_MISMATCH') && document.querySelector('#apk-button').textContent==='下载 APK'"));
+            evaluate(web, "document.querySelector('#apk-button').click();document.querySelector('#apk-button').click();null");
+            await(web, "!document.querySelector('#apk-progress').hidden && document.querySelector('#apk-bar').position>0"
+                + " && document.querySelector('#apk-bar').position<1 && document.querySelector('#apk-percent').textContent.includes('%')");
+            Bitmap bitmap = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
+            assertNotNull(bitmap);
+            try (FileOutputStream output = new FileOutputStream(new File(context.getExternalFilesDir(null), "verification-update.png"))) {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output));
+            } finally { bitmap.recycle(); }
+            await(web, "document.querySelector('#apk-result').textContent.includes('版本或签名不匹配')"
+                + " && document.querySelector('#apk-button').textContent==='重新下载'");
+            assertEquals("true", evaluate(web, "!localStorage.getItem('codex-reach-connection')"));
+            if ("true".equals(InstrumentationRegistry.getArguments().getString("previous"))) {
+                verifyPairedDownload(context);
+            }
+        }
+    }
+
+    private static void verifyPairedDownload(Context context) throws Exception {
+        PackageManager manager = context.getPackageManager();
+        PackageManager.PackageInfoFlags flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES);
+        File previous = new File(context.getExternalFilesDir(null), "update-baseline.apk");
+        PackageInfo installed = manager.getPackageArchiveInfo(previous.getPath(), flags);
+        assertNotNull(installed);
+        PackageInfo current = manager.getPackageInfo(context.getPackageName(), flags);
+        assertTrue(installed.getLongVersionCode() < current.getLongVersionCode());
+        File apk = new File(context.getPackageCodePath());
+        String expected = sha256(new FileInputStream(apk));
+        JSONObject target = new JSONObject().put("url", SERVER).put("key", "fixture")
+            .put("version", current.versionName).put("versionCode", current.getLongVersionCode())
+            .put("bytes", apk.length()).put("sha256", expected);
+        ArrayList<Long> progress = new ArrayList<>();
+        Uri uri = UpdatesPlugin.downloadApk(context, installed, target, progress::add);
+        try {
+            assertTrue(progress.size() > 1);
+            for (int i = 1; i < progress.size(); i++) assertTrue(progress.get(i) > progress.get(i - 1));
+            assertEquals(apk.length(), progress.get(progress.size() - 1).longValue());
+            assertEquals(expected, sha256(context.getContentResolver().openInputStream(uri)));
+            System.out.println("Verified paired APK in Downloads with previous signing identity and increasing progress");
+        } finally {
+            context.getContentResolver().delete(uri, null, null);
+            previous.delete();
+        }
+    }
+
+    private static String sha256(InputStream stream) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = stream) {
+            byte[] buffer = new byte[65536];
+            int count;
+            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+        }
+        return String.format(Locale.ROOT, "%064x", new BigInteger(1, digest.digest()));
+    }
+
+    private static void await(WebView web, String condition) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 30_000;
+        while (!"true".equals(evaluate(web, "Boolean(" + condition + ")"))) {
+            assertTrue("Timed out waiting for " + condition, SystemClock.elapsedRealtime() < deadline);
+            SystemClock.sleep(100);
+        }
+    }
+
+    private static String evaluate(WebView web, String script) throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<String> value = new AtomicReference<>();
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
+            web.evaluateJavascript(script, result -> { value.set(result); done.countDown(); }));
+        assertTrue("WebView evaluation timed out", done.await(10, TimeUnit.SECONDS));
+        return value.get();
+    }
+}

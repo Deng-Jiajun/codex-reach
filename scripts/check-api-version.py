@@ -1,5 +1,6 @@
 """Check the packaged service's versioned HTTP routes without a running desktop."""
 from contextlib import closing
+import hashlib
 import http.client
 import json
 import os
@@ -11,8 +12,12 @@ import tempfile
 import uuid
 
 root = Path(__file__).resolve().parents[1]
-version = json.loads((root / "package.json").read_text(encoding="utf-8"))["version"]
+manifest = json.loads((root / "package.json").read_text(encoding="utf-8"))
+version = manifest["version"]
 binary = Path(sys.argv[1]).resolve()
+apk = binary.with_name(f"Codex-Reach-{version}.apk")
+if "--with-apk" in sys.argv:
+    assert apk.is_file() and apk.stat().st_size > 0
 
 with tempfile.TemporaryDirectory() as directory:
     home = Path(directory)
@@ -36,6 +41,22 @@ with tempfile.TemporaryDirectory() as directory:
                 connection.close()
 
         base = "/api/" + version
+        status, payload = request("GET", "/api/old/status")
+        info = json.loads(payload)
+        assert status == 412 and info["version"] == version
+        assert info["androidVersionCode"] == manifest["androidVersionCode"]
+        assert request("GET", "/api/old/status", key="invalid")[0] == 401
+        assert request("GET", base + "/android.apk", key="invalid")[0] == 401
+        assert request("GET", "/api/old/android.apk")[0] == 412
+        assert request("GET", "/" + apk.name)[0] == 404
+        status, payload = request("GET", base + "/android.apk")
+        if apk.is_file():
+            assert status == 200 and payload == apk.read_bytes()
+            assert info["apk"] == {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+            assert request("POST", base + "/android.apk", {})[0] == 405
+            print("Authenticated APK download, size, hash and static isolation verified")
+        else:
+            assert status == 404 and "apk" not in info
         upload = {"id": str(uuid.uuid4()), "name": "sample.txt", "size": 0}
         for prefix in ("/api", "/api/0.6.10-preview", "/api/0.6.11-preview"):
             for method, path, body in (("GET", "/status", None), ("POST", "/uploads", upload)):

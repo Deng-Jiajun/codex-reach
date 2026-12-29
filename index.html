@@ -25,7 +25,20 @@
       </div>
       <main id="connection-view" class="connection-view">
         <section class="connection-card">
-          <p>打开电脑上的 Codex Reach 服务，手机连接同一 Tailscale 网络。</p>
+          <section id="version-panel" aria-labelledby="version-title" hidden>
+            <div class="version-heading">
+              <h2 id="version-title"></h2>
+              <span id="apk-size"></span>
+            </div>
+            <p id="version-description"></p>
+            <div id="apk-progress" hidden>
+              <progress id="apk-bar" aria-label="APK 下载进度"></progress>
+              <div><span id="apk-bytes"></span><strong id="apk-percent"></strong></div>
+            </div>
+            <p id="apk-result" role="status" hidden></p>
+            <button id="apk-button" class="primary" type="button" hidden></button>
+          </section>
+          <p class="connection-intro">打开电脑上的 Codex Reach 服务，手机连接同一 Tailscale 网络。</p>
           <form id="connection-form">
             <label for="server-url">服务地址</label>
             <input id="server-url" type="url" placeholder="http://100.x.x.x:4317" required autocapitalize="none" spellcheck="false" />

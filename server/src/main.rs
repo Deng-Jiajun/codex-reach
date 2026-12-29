@@ -1,3 +1,4 @@
+mod android_update;
 mod app_server;
 mod context;
 mod create_thread;
@@ -1069,10 +1070,9 @@ async fn main() -> Result<()> {
                 .join("CodexReach")
         });
     let config_path = directory.join("server.json");
-    let mut web_directory = std::env::current_exe()?
-        .parent()
-        .context("缺少程序目录")?
-        .join("web");
+    let executable = std::env::current_exe()?;
+    let app_directory = executable.parent().context("缺少程序目录")?;
+    let mut web_directory = app_directory.join("web");
     let mut listen = Vec::new();
     let mut initialize = None;
     for argument in std::env::args().skip(1) {
@@ -1191,18 +1191,7 @@ async fn main() -> Result<()> {
         .route("/requests/{id}", get(receipt))
         .route("/requests/{id}/wake", post(wake_queued))
         .fallback(|| async { StatusCode::NOT_FOUND });
-    // Versioned paths keep new clients from dispatching operations to pre-versioned services.
-    let api = Router::new()
-        .nest(concat!("/", env!("CARGO_PKG_VERSION")), api)
-        .fallback(|| async {
-            ApiError(
-                StatusCode::PRECONDITION_FAILED,
-                format!(
-                    "电脑 Reach 服务版本为 {}，请同步更新手机 APK 和电脑服务。",
-                    env!("CARGO_PKG_VERSION")
-                ),
-            )
-        })
+    let api = android_update::versioned_routes(api, app_directory)?
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             authorize,

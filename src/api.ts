@@ -4,9 +4,32 @@ import type { Connection, ModelChoice } from './types';
 
 const reachVersion = manifest.version;
 
+export type ServerRelease = {
+  version: string;
+  androidVersionCode: number;
+  apk?: { bytes: number; sha256: string };
+};
+
+function serverRelease(data: ServerRelease | null): ServerRelease | undefined {
+  if (!data || typeof data.version !== 'string' || !/^\d+\.\d+\.\d+(?:-preview)?$/.test(data.version)
+    || !Number.isSafeInteger(data.androidVersionCode) || data.androidVersionCode <= 0) return;
+  const { version, androidVersionCode, apk } = data;
+  const newer = androidVersionCode > manifest.androidVersionCode && version !== reachVersion;
+  if (newer && apk && Number.isSafeInteger(apk.bytes) && apk.bytes > 0
+    && typeof apk.sha256 === 'string' && /^[a-f0-9]{64}$/.test(apk.sha256)) {
+    return { version, androidVersionCode, apk: { bytes: apk.bytes, sha256: apk.sha256 } };
+  }
+  return { version, androidVersionCode };
+}
+
 export class ReachError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) { super(message); this.status = status; }
+  readonly release?: ServerRelease;
+  constructor(message: string, status: number, release?: ServerRelease) {
+    super(message);
+    this.status = status;
+    this.release = release;
+  }
 }
 
 type ServerStatus = Pick<Connection, 'serverId' | 'desktopLocale'> & {
@@ -70,7 +93,8 @@ export class ReachClient {
     });
     if (response.status < 200 || response.status >= 300) {
       if (response.status === 412) this.versionChecked = false;
-      throw new ReachError(response.data?.error ?? `请求失败，HTTP ${response.status}`, response.status);
+      const release = response.status === 412 ? serverRelease(response.data) : undefined;
+      throw new ReachError(response.data?.error ?? `请求失败，HTTP ${response.status}`, response.status, release);
     }
     return response.data as T;
   }

@@ -1,16 +1,16 @@
 # Codex Reach
 
-手机通过 Tailscale 连接 Windows 电脑上的 Codex，查看同一批项目与对话，任务继续在电脑上执行。本版为 `0.6.16-preview`（Android `versionCode 26`），支持 Android 13 及以上。[版本记录](CHANGELOG.md)
+手机通过 Tailscale 连接 Windows 电脑上的 Codex，查看同一批项目与对话，任务继续在电脑上执行。本版为 `0.6.17-preview`（Android `versionCode 27`），支持 Android 13 及以上。[版本记录](CHANGELOG.md)
 
 ## 安装与连接
 
-从同一次成功的 `Android verification` 运行下载 `codex-reach-windows-运行编号` 和 `codex-reach-verification-运行编号`。首次安装和升级都使用配套的 Windows 服务与 APK。[Android 构建记录](https://github.com/Deng-Jiajun/codex-reach/actions/workflows/android-verification.yml)
+从成功的 `Android verification` 运行下载 `codex-reach-windows-运行编号`，其中已包含配套的签名 APK。单独下载 Android 产物时，请选同一次运行的 `codex-reach-verification-运行编号`。[Android 构建记录](https://github.com/Deng-Jiajun/codex-reach/actions/workflows/android-verification.yml)
 
 ### 电脑端
 
 保持 Codex 桌面端运行。服务优先使用 Windows 应用包自带的 `codex.exe`。未安装该应用包时，电脑上需能执行 `codex` 命令。
 
-将 Windows 服务包解压到 `%LOCALAPPDATA%\CodexReach`，保留根目录的 `start-server.ps1` 和 `app` 下的程序及 `web` 文件夹。首次使用时，打开 PowerShell，用已授权作为手机入口的 Codex 聊天 ID 初始化配置。
+将 Windows 服务包解压到 `%LOCALAPPDATA%\CodexReach`，保留根目录的 `start-server.ps1` 和 `app` 下的程序、APK 及 `web` 文件夹。首次使用时，打开 PowerShell，用已授权作为手机入口的 Codex 聊天 ID 初始化配置。
 
 ```powershell
 Set-Location (Join-Path $env:LOCALAPPDATA 'CodexReach')
@@ -33,13 +33,17 @@ tailscale ip -4
 ### 手机端
 
 1. 连接与电脑相同的 Tailscale 网络
-2. 从配套产物解压并安装 `app-debug.apk`
+2. 安装 Windows 包中 `app` 目录下的 `Codex-Reach-版本号.apk`，或同一次构建的 `app-debug.apk`
 3. 填写 `/setup` 页面显示的服务地址与访问密钥
 4. 选择项目或对话，读取历史并发送消息
 
 ### 升级
 
-停止旧服务，将新版 `app` 文件夹和 `start-server.ps1` 放到原配置目录，保留 `server.json`、数据库和上传文件。旧版程序若位于根目录，请改用 `app\codex-reach-server.exe` 或配套脚本启动。手机直接覆盖安装配套 APK。从 `0.6.9-preview` 起，两端版本不一致时会拒绝业务请求并提示同步更新。
+先停止旧服务并备份。将新版 `app` 文件夹和 `start-server.ps1` 放到原配置目录，保留 `server.json`、数据库和上传文件，启动新版服务。两端版本一致后才能继续收发消息。
+
+- 手机仍是 `0.6.16-preview` 或更早版本时，先手动覆盖安装一次新版 APK。无需卸载。
+- 手机已安装 `0.6.17-preview` 或后续版本时，电脑升级后点「连接设置」→「下载 APK」。进度条显示已下载大小和百分比。完成后点「查看下载」，打开安装包并按系统提示覆盖安装。
+- 下载的是当前连接的电脑所带的配套版本。若电脑端较旧，先更新电脑服务。如果提示手动安装，请检查电脑端 `app` 目录里是否保留了同版 APK。
 
 验证包的 applicationId 为 `io.github.dengjiajun.codexreach.verification`。从 `0.2.2` 起，CI 使用固定 PKCS12 签名，后续版本可以覆盖安装并保留应用数据。`0.2.1` 及以前使用临时签名，首次切换需要卸载旧包，卸载会清除手机端缓存和草稿。
 
