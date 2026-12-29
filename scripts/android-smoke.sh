@@ -47,6 +47,10 @@ adb shell am instrument -w -r \
   "$package.test/androidx.test.runner.AndroidJUnitRunner" \
   | tee artifacts/instrumentation-update.txt
 grep -q 'OK (1 test)' artifacts/instrumentation-update.txt
+# The double tap must only start one download. The upgrade check downloads the real APK separately.
+expected_downloads=1
+if [[ "$previous" == true ]]; then expected_downloads=2; fi
+test "$(grep -cE 'GET /api/[^/]+/android\.apk HTTP/' artifacts/apk-fixture.txt)" -eq "$expected_downloads"
 adb pull "/sdcard/Android/data/$package/files/verification-update.png" artifacts/
 kill "$apk_pid"
 trap 'adb logcat -d > artifacts/logcat.txt || true' EXIT

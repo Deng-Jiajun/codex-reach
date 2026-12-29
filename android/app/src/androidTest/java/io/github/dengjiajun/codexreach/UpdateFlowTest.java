@@ -46,8 +46,13 @@ public class UpdateFlowTest {
             assertEquals("true", evaluate(web, "document.querySelector('#server-details').hidden && document.querySelector('#notice').hidden"
                 + " && !document.body.innerText.includes('VERSION_MISMATCH') && document.querySelector('#apk-button').textContent==='下载 APK'"));
             evaluate(web, "document.querySelector('#apk-button').click();document.querySelector('#apk-button').click();null");
-            await(web, "!document.querySelector('#apk-progress').hidden && document.querySelector('#apk-bar').position>0"
-                + " && document.querySelector('#apk-bar').position<1 && document.querySelector('#apk-percent').textContent.includes('%')");
+            // The fixture pauses halfway. Wait for visible progress and a painted frame, not the first few bytes.
+            await(web, "!document.querySelector('#apk-progress').hidden && document.querySelector('#apk-bar').position>=0.4"
+                + " && document.querySelector('#apk-bar').position<1 && document.querySelector('#apk-percent').textContent.includes('%')"
+                + " && parseInt(document.querySelector('#apk-percent').textContent,10)>=40"
+                + " && parseFloat(document.querySelector('#apk-bytes').textContent)>0");
+            evaluate(web, "requestAnimationFrame(()=>requestAnimationFrame(()=>window.progressPainted=true));null");
+            await(web, "window.progressPainted && document.querySelector('#apk-bar').position<1");
             Bitmap bitmap = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
             assertNotNull(bitmap);
             try (FileOutputStream output = new FileOutputStream(new File(context.getExternalFilesDir(null), "verification-update.png"))) {
