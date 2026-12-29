@@ -4,6 +4,14 @@
 
 已有对话切入或退出 Persistent 时，点「保存」立即切换。电脑确认后弹窗关闭。若桌面占用会话、当前轮次还在执行或队列中有消息，弹窗直接提示，输入框里的草稿保留。Android `versionCode` 为 25，需和 Windows 服务同步升级。
 
+上一版若已在手机上选中 Persistent，升级后可直接再点一次「保存」确认。隔离联测使用交付包内的手机界面、Windows 服务、Codex App 附带的 CLI 和回环模型。电脑持有写入权时保留 High，释放后原地重试切换到 Persistent，再切回 High。独立进程核对了每次结果，保存期间没有新增消息或模型调用。旧队列和首轮权限均保留。
+
+43 项前端测试、67 项 Rust 测试、版本校验和发布构建通过。320 和 393 像素宽的浏览器验证了占用提示、重复提交、草稿和重试按钮。Android 16 模拟器通过 14 项回归，包括保存时拒绝、释放后切换、发送前参数核对和退出 Persistent。已核对签名、从 `0.6.14-preview` 覆盖安装、SQLite 数据保留、16 KB 静态对齐及 APK 与 Windows 包内的界面代码一致。[0.6.15 构建记录](https://github.com/Deng-Jiajun/codex-reach/actions/runs/52437549263) · [覆盖安装基线](https://github.com/Deng-Jiajun/codex-reach/actions/runs/52340321965)
+
+[首次运行](https://github.com/Deng-Jiajun/codex-reach/actions/runs/52436688645)在从连接设置返回时出现约 4.2 像素的阅读位置偏移。两版浏览器对照未复现，同一提交在新模拟器上按原断言完整通过。偏移原因尚未确认。
+
+本机已部署配套服务，保留旧版和数据库备份。本机和 Tailscale 入口、模型目录、实时状态、提醒监控和历史数据校验通过。Codex App 启动方式不变。实际桌面未提供实时控制通道，该通道使用隔离模拟验证。Android 真机操作待验收。
+
 ## 0.6.14-preview
 
 手机可以为新建和已有对话选择 Persistent。已有对话可在桌面释放后切换，若仍被占用会保留消息。执行过程显示计划等待时长。连接和更新模型列表时，Windows 服务重新识别已安装的 Codex 版本。
