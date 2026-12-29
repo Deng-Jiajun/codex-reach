@@ -13,9 +13,11 @@ export function threadProject(thread: Thread, projects: Project[]): Project | un
   return projects.find(project => directoryKey(project.path) === cwd);
 }
 
-export function threadTitle(thread: Pick<Thread, 'id' | 'title'>): string {
+export function threadTitle(thread: Pick<Thread, 'id' | 'title' | 'pinned'>): string {
   const title = thread.title?.replace(/\s+/g, ' ').trim();
   if (!title || title === thread.id || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(title)) return '未命名对话';
+  // Pinned titles already contain the desktop sidebar's display text.
+  if (thread.pinned) return title;
   // Unnamed desktop threads may use the entire first message as their list title
   const characters = Array.from(title);
   return characters.length > 60 ? characters.slice(0, 60).join('') + '…' : title;
@@ -58,5 +60,7 @@ export function groupThreads(threads: Thread[], projects: Project[], grouping: G
     }
   }
   return [...groups.values()].sort((left, right) => left.rank.localeCompare(right.rank, 'zh-CN'))
-    .map(group => ({ key: group.key, title: group.title, threads: group.threads.sort((left, right) => right.updatedAt - left.updatedAt) }));
+    .map(({ key, title, threads }) => ({
+      key, title, threads: key === 'pinned' ? threads : threads.sort((left, right) => right.updatedAt - left.updatedAt),
+    }));
 }

@@ -526,8 +526,8 @@ async function loadInbox(token: number): Promise<void> {
   }
 }
 
-async function refreshInbox(): Promise<void> {
-  if (!client || !foreground || currentView !== 'inbox' || inboxRefreshing) return;
+async function refreshInbox(afterPinChange = false): Promise<void> {
+  if (!client || !foreground || currentView !== 'inbox' || (inboxRefreshing && !afterPinChange)) return;
   stopUpdates();
   const token = generation;
   inboxRefreshing = true;
@@ -752,6 +752,7 @@ async function togglePin(id: string): Promise<void> {
   if (!client || !connected || pinRequests.has(id)) return;
   const pinned = threads.find(item => item.id === id)?.pinned ?? (selected?.id === id ? selectedPinned : undefined);
   const pinClient = client;
+  let changed = false;
   pinRequests.add(id);
   pinRevisions.set(id, (pinRevisions.get(id) ?? 0) + 1);
   renderInbox();
@@ -765,6 +766,7 @@ async function togglePin(id: string): Promise<void> {
     const current = threads.find(item => item.id === id);
     if (current) current.pinned = result.pinned;
     if (selected?.id === id) selectedPinned = result.pinned;
+    changed = pinned !== undefined && result.pinned !== pinned;
   } catch (error) {
     if (client === pinClient) inform(`置顶状态未确认，可重试或刷新列表核对。${errorText(error)}`);
   } finally {
@@ -773,6 +775,9 @@ async function togglePin(id: string): Promise<void> {
       pinRevisions.set(id, (pinRevisions.get(id) ?? 0) + 1);
       renderInbox();
       if (selected) renderSelectedPin();
+      // The write confirms membership only. Read the new sidebar position and
+      // title after the write, superseding any earlier inbox request.
+      if (changed) void refreshInbox(true);
     }
   }
 }
@@ -1070,7 +1075,11 @@ async function followChat(id: string, token: number): Promise<void> {
       canControl = true;
       runtimeChecked = true;
       if (runtimeStatus !== view.status) void refreshQueue();
-      if (view.title) selected.title = view.title;
+      if (view.title) {
+        selected.title = view.title;
+        const pinned = threads.find(thread => thread.id === id && thread.pinned);
+        if (pinned) pinned.title = view.title;
+      }
       selected.status = view.status ?? selected.status;
       runtimeStatus = view.status ?? null;
       activeTurnId = view.activeTurnId ?? null;
@@ -1396,8 +1405,10 @@ function renderChat(forceBottom = false): void {
   if (!selected) return;
   selectionToolbar.setDisabled(Boolean(pending));
   const previousTop = scroll.scrollTop;
-  element('chat-title').textContent = threadTitle(selected);
-  element('chat-title').title = threadTitle(selected);
+  const pinned = selectedPinned && threads.find(thread => thread.id === selected?.id && thread.pinned);
+  const displayTitle = threadTitle(pinned || selected);
+  element('chat-title').textContent = displayTitle;
+  element('chat-title').title = displayTitle;
   element('back-button').setAttribute('aria-label', chatTrail.length ? '返回上个对话' : '返回对话列表');
   const origin = selected.origin;
   const sourceButton = element<HTMLButtonElement>('source-thread');

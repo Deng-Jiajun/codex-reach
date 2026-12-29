@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    os::windows::io::AsRawHandle,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -15,6 +16,7 @@ use tokio::{
     time::timeout,
 };
 use uuid::Uuid;
+use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 
 const FRAME_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -43,6 +45,14 @@ impl AppTools {
     }
 
     pub async fn call(&self, tool: &str, arguments: Value) -> Result<Value> {
+        Ok(self.call_with_process(tool, arguments).await?.0)
+    }
+
+    pub async fn call_with_process(
+        &self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<(Value, Option<u32>)> {
         let path = self.pipe()?;
         let id = Uuid::new_v4().to_string();
         let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
@@ -50,16 +60,22 @@ impl AppTools {
             "callId":format!("codex-reach-{}", Uuid::new_v4()),"namespace":"codex_app",
             "threadId":self.caller_thread_id,"tool":tool,"turnId":"codex-reach-mobile"
         }});
-        let response = timeout(Duration::from_secs(30), async {
+        let (response, process_id) = timeout(Duration::from_secs(30), async {
             let mut pipe = ClientOptions::new()
                 .open(path)
                 .context("无法连接 Codex 桌面工具管道")?;
+            let mut pid = 0;
+            // SAFETY: the pipe remains open and pid is writable for the call.
+            let ok = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) };
             write_frame(&mut pipe, &request).await?;
             let size = pipe.read_u32_le().await? as usize;
             ensure!(size <= FRAME_LIMIT, "Codex 响应超过 64 MiB");
             let mut body = vec![0; size];
             pipe.read_exact(&mut body).await?;
-            Ok::<Value, anyhow::Error>(serde_json::from_slice(&body)?)
+            Ok::<_, anyhow::Error>((
+                serde_json::from_slice::<Value>(&body)?,
+                (ok != 0).then_some(pid),
+            ))
         })
         .await
         .context("Codex 桌面请求超时")??;
@@ -81,7 +97,7 @@ impl AppTools {
             texts.first().copied().unwrap_or("Codex 桌面未确认操作成功")
         );
         ensure!(texts.len() == 1, "Codex 工具响应格式发生变化");
-        Ok(serde_json::from_str(texts[0])?)
+        Ok((serde_json::from_str(texts[0])?, process_id))
     }
 }
 

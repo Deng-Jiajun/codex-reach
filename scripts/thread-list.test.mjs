@@ -12,6 +12,27 @@ test('all group modes put pinned chats first and retain descending activity with
     assert.deepEqual(groups.slice(1).flatMap(group => group.threads.map(thread => thread.id)), ['newer', 'older']);
   }
 });
+test('pinned chats retain desktop order across grouping, filtering and activity changes', () => {
+  const chats = [
+    chat('first', 1, { pinned: true, projectId: 'a' }),
+    chat('second', 9, { pinned: true, projectId: 'b' }),
+    chat('third', 7, { pinned: true, projectId: 'a' }),
+    chat('recent', 10),
+  ];
+  for (const mode of ['date', 'project', 'status']) {
+    const order = rows => groupThreads(rows, [], mode)[0].threads.map(thread => thread.id);
+    assert.deepEqual(order(chats), ['first', 'second', 'third']);
+    assert.deepEqual(order(chats.filter(row => row.projectId === 'a')), ['first', 'third']);
+    chats[2].updatedAt += 10;
+  }
+});
+
+test('desktop pin labels keep the full 80-unit sidebar preview', () => {
+  const title = '😀' + '文'.repeat(77) + '…';
+  assert.equal(threadTitle(chat('a', 0, { pinned: true, title })), title);
+  assert.equal(threadTitle(chat('a', 0, { pinned: true })), '未命名对话');
+});
+
 test('project grouping separates saved projects from chats without a project', () => {
   const groups = groupThreads([chat('a', 1, { projectId: 'a' }), chat('b', 2, { projectId: 'b' }), chat('c', 3)],
     [{ id: 'a', name: 'A', path: 'D:/A' }, { id: 'b', name: 'B', path: 'D:/B' }], 'project');

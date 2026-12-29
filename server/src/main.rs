@@ -10,6 +10,7 @@ mod native_queue;
 mod organization;
 mod outbox;
 mod permissions;
+mod pins;
 mod prediction;
 mod queue;
 mod reader;
@@ -676,27 +677,12 @@ async fn mark_thread_read(
     ))
 }
 
-async fn pinned_threads(state: &AppState) -> Result<Vec<Value>> {
-    let result = state
-        .tools
-        .call("list_threads", json!({"mode":"recent","limit":1}))
-        .await?;
-    Ok(result["pinnedThreads"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|thread| thread["kind"] == "codex" && thread["hostId"] == "local")
-        .cloned()
-        .collect())
-}
-
 async fn pin_state(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(
-        json!({"pinned":pinned_threads(&state).await?.iter().any(|thread| thread["id"] == id)}),
-    ))
+    let recent = pins::recent(&state.tools, &state.app_server, 1).await?;
+    Ok(Json(json!({"pinned":recent.is_pinned(&id)})))
 }
 
 #[derive(Deserialize)]
@@ -824,34 +810,11 @@ async fn threads(
     }
     let result = state.tools.call("list_threads", arguments).await?;
     let recent = if query.cursor.is_none() && !query.archived {
-        state
-            .tools
-            .call("list_threads", json!({"mode":"recent","limit":50}))
-            .await?
+        pins::recent(&state.tools, &state.app_server, 50).await?
     } else {
-        json!({})
+        pins::Recent::default()
     };
-    let pinned = recent["pinnedThreads"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let pinned_ids = pinned
-        .iter()
-        .filter_map(|thread| thread["id"].as_str())
-        .collect::<Vec<_>>();
-    let threads = pinned.iter().chain(result["threads"].as_array().into_iter().flatten()
-        .filter(|thread| !pinned_ids.contains(&thread["id"].as_str().unwrap_or_default())))
-        .filter(|thread| thread["kind"] == "codex" && thread["hostId"] == "local")
-        .map(|thread| {
-            let current = recent["threads"].as_array().into_iter().flatten().chain(pinned.iter()).find(|item| item["id"] == thread["id"]);
-            json!({"id":thread["id"],"title":model::text(thread, "title"),"projectId":thread["projectId"],
-                "cwd":thread["cwd"],"status":model::status(&current.unwrap_or(thread)["status"]),"updatedAt":model::timestamp_seconds(&thread["updatedAt"]),
-                "isUnread":current.and_then(|item| item["isUnread"].as_bool()).or_else(|| thread["isUnread"].as_bool()),
-                "pinned":pinned_ids.contains(&thread["id"].as_str().unwrap_or_default())})
-        }).collect::<Vec<_>>();
-    Ok(Json(
-        json!({"threads":threads,"nextCursor":result["nextCursor"]}),
-    ))
+    Ok(Json(recent.page(&result)))
 }
 
 #[derive(Deserialize)]

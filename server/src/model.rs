@@ -153,17 +153,21 @@ pub fn reference_title(thread: &Value) -> String {
     if !name.trim().is_empty() {
         return name;
     }
-    let preview = text(thread, "preview");
-    let body = response_annotations(&preview)
-        .map(|value| value.0)
-        .unwrap_or(preview);
-    let body = user_text(&body).0;
+    let body = request_preview(thread);
     let compact = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut title: String = compact.chars().take(60).collect();
     if compact.chars().count() > 60 {
         title.push('…');
     }
     title
+}
+
+pub(crate) fn request_preview(thread: &Value) -> String {
+    let preview = text(thread, "preview");
+    let body = response_annotations(&preview)
+        .map(|value| value.0)
+        .unwrap_or(preview);
+    user_text(&body).0
 }
 
 pub(crate) fn message(item: &Value) -> Option<Message> {
