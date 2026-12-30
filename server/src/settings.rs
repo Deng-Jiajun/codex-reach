@@ -1,4 +1,4 @@
-use crate::{ApiError, AppState, desktop::Ipc, model_catalog, native_queue, runtime};
+use crate::{ApiError, AppState, control::Control, model_catalog, native_queue, runtime};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json,
@@ -34,7 +34,7 @@ impl Selection {
     }
 }
 
-async fn current(state: &AppState, id: &str) -> Result<(Value, Option<Arc<Ipc>>)> {
+async fn current(state: &AppState, id: &str) -> Result<(Value, Option<Control>)> {
     if let Ok(client) = state.ipc().await
         && let Some(settings) = client.read_settings(id).await?
     {
@@ -95,14 +95,9 @@ async fn apply(state: &AppState, id: &str, selection: &Selection) -> Result<()> 
             .call("thread/queue/list", json!({"threadId":id,"limit":1}))
             .await?;
         native_queue::require_empty_queue(&queue)?;
-        let owner = client
-            .follow(id)
-            .await?
-            .context("桌面已释放对话，请重新保存")?;
         client
             .update_model_settings(
                 id,
-                &owner,
                 json!({"model":selection.model,"effort":selection.thinking}),
             )
             .await?;

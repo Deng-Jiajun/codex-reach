@@ -1,6 +1,7 @@
 mod android_update;
 mod app_server;
 mod context;
+mod control;
 mod create_thread;
 mod desktop;
 mod events;
@@ -16,6 +17,7 @@ mod queue;
 mod reader;
 mod runtime;
 mod settings;
+mod shared;
 mod uploads;
 mod visualization;
 
@@ -57,6 +59,7 @@ struct AppState {
     tools: AppTools,
     app_server: app_server::AppServerClient,
     ipc: Mutex<Option<Arc<Ipc>>>,
+    shared: Option<Arc<shared::Shared>>,
     outbox: Outbox,
     queue: queue::Queue,
     events: events::Events,
@@ -82,17 +85,21 @@ impl AppState {
         context::catalog(self, Some(cwd)).await
     }
 
-    async fn ipc(&self) -> Result<Arc<Ipc>> {
+    async fn ipc(&self) -> Result<control::Control> {
+        if let Some(shared) = &self.shared {
+            ensure!(shared.connected(), "共享 App Server 已断开");
+            return Ok(control::Control::Shared(shared.clone()));
+        }
         let mut connection = self.ipc.lock().await;
         if let Some(client) = connection
             .as_ref()
             .filter(|client| client.connected.load(Ordering::SeqCst))
         {
-            return Ok(Arc::clone(client));
+            return Ok(control::Control::Desktop(Arc::clone(client)));
         }
         let client = Ipc::connect().await?;
         *connection = Some(Arc::clone(&client));
-        Ok(client)
+        Ok(control::Control::Desktop(client))
     }
 
     async fn send_gate(&self, chat_id: &str) -> Arc<Mutex<()>> {
@@ -137,7 +144,7 @@ impl AppState {
         let options = context::resolve(self, request_id, options)
             .await
             .map_err(|error| NotDispatched(error.to_string()))?;
-        if let Ok(client) = self.ipc().await {
+        if let Ok(control::Control::Desktop(client)) = self.ipc().await {
             for attempt in 0..2 {
                 if let Some(owner) = client.follow(chat_id).await.ok().flatten() {
                     let view = client.live(chat_id, None).await?;
@@ -176,6 +183,14 @@ impl AppState {
             }
         }
         if let Some(turn) = &options.steer_turn_id {
+            if let Some(shared) = &self.shared
+                && shared.connected()
+                && shared.live(chat_id, None).await?["available"] == true
+            {
+                return shared
+                    .steer(chat_id, turn, prompt, request_id, &options)
+                    .await;
+            }
             return self
                 .relay_follow_up(chat_id, turn, prompt, request_id, &options)
                 .await;
@@ -866,6 +881,11 @@ async fn live(
     Path(id): Path<String>,
     Query(query): Query<LiveQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    if let Some(shared) = &state.shared
+        && shared.connected()
+    {
+        shared.follow(&id).await?;
+    }
     Ok(Json(state.runtime(&id, query.after.as_deref()).await?))
 }
 
@@ -1038,6 +1058,7 @@ async fn main() -> Result<()> {
     let mut web_directory = app_directory.join("web");
     let mut listen = Vec::new();
     let mut initialize = None;
+    let mut shared_endpoint = None;
     for argument in std::env::args().skip(1) {
         if let Some(value) = argument.strip_prefix("--init=") {
             initialize = Some(value.to_owned());
@@ -1045,6 +1066,8 @@ async fn main() -> Result<()> {
             web_directory = PathBuf::from(value);
         } else if let Some(value) = argument.strip_prefix("--listen=") {
             listen.push(value.parse::<SocketAddr>()?);
+        } else if let Some(value) = argument.strip_prefix("--shared=") {
+            shared_endpoint = Some(value.parse::<shared::Endpoint>()?);
         } else {
             bail!("未知参数 {argument}");
         }
@@ -1072,12 +1095,17 @@ async fn main() -> Result<()> {
     }
     ensure!(!config.listen.is_empty(), "至少需要一个监听地址");
     ensure!(!config.api_key.is_empty(), "访问密钥不能为空");
+    let tools = AppTools {
+        caller_thread_id: config.caller_thread_id.clone(),
+        pipe_path: config.app_tools_pipe.clone(),
+    };
     let state = Arc::new(AppState {
-        tools: AppTools {
-            caller_thread_id: config.caller_thread_id.clone(),
-            pipe_path: config.app_tools_pipe.clone(),
-        },
         ipc: Mutex::new(None),
+        shared: match shared_endpoint {
+            Some(endpoint) => Some(shared::Shared::connect(endpoint, &tools).await?),
+            None => None,
+        },
+        tools,
         app_server: app_server::AppServerClient::discover().await?,
         outbox: Outbox::open(&directory.join("outbox.db"))?,
         queue: queue::Queue::open(&directory.join("queue.db"))?,

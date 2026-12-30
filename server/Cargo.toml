@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.96"
 
 [dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_System_Pipes", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinHttp", "Win32_NetworkManagement_IpHelper", "Win32_System_Pipes", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 anyhow = "1.0.104"
 base64 = "0.22.1"
 flate2 = "1.1.10"

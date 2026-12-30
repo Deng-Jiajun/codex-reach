@@ -53,6 +53,29 @@ impl AppTools {
         tool: &str,
         arguments: Value,
     ) -> Result<(Value, Option<u32>)> {
+        let (response, pid) = self.exchange(tool, arguments).await?;
+        Ok((Self::tool_result(&response)?, pid))
+    }
+
+    // During cold startup the pipe can be listening before a renderer is ready.
+    // Only the read-only desktop handshake may wait for this particular reply.
+    pub(crate) async fn probe_window(&self) -> Result<(bool, Option<u32>)> {
+        let (response, pid) = self
+            .exchange(
+                "list_threads",
+                json!({"mode":"history","source":"codex","hostId":"local","limit":1}),
+            )
+            .await?;
+        if response["error"]["code"] == -32000
+            && response["error"]["message"] == "Codex app tool request failed"
+        {
+            return Ok((false, pid));
+        }
+        Self::tool_result(&response)?;
+        Ok((true, pid))
+    }
+
+    async fn exchange(&self, tool: &str, arguments: Value) -> Result<(Value, Option<u32>)> {
         let path = self.pipe()?;
         let id = Uuid::new_v4().to_string();
         let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
@@ -80,6 +103,10 @@ impl AppTools {
         .await
         .context("Codex 桌面请求超时")??;
         ensure!(response["id"] == id, "Codex 响应标识不匹配");
+        Ok((response, process_id))
+    }
+
+    fn tool_result(response: &Value) -> Result<Value> {
         if response.get("error").is_some() {
             bail!("Codex 工具接口返回错误");
         }
@@ -97,7 +124,7 @@ impl AppTools {
             texts.first().copied().unwrap_or("Codex 桌面未确认操作成功")
         );
         ensure!(texts.len() == 1, "Codex 工具响应格式发生变化");
-        Ok((serde_json::from_str(texts[0])?, process_id))
+        Ok(serde_json::from_str(texts[0])?)
     }
 }
 
@@ -692,7 +719,7 @@ pub(crate) fn prepare_message(
         "fileAttachments":file_attachments,"imageAttachments":image_attachments})
 }
 
-fn response_request(
+pub(crate) fn response_request(
     state: &Value,
     conversation_id: &str,
     approval_id: &Value,

@@ -48,6 +48,7 @@ jobs:
           Copy-Item dist artifacts/windows/app/web -Recurse
           Copy-Item README.md artifacts/windows/
           Copy-Item scripts/start-server.ps1 artifacts/windows/
+          Copy-Item scripts/start-shared.ps1 artifacts/windows/
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           $apk = "$env:RUNNER_TEMP/verified/android/app/build/outputs/apk/debug/app-debug.apk"
           $expected = ((Get-Content "$env:RUNNER_TEMP/verified/artifacts/apk-sha256.txt") -split '\s+')[0]
