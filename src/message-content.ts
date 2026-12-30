@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify';
 import { Renderer } from 'marked';
-import { answerMarkdown, markdown, type Visualization } from './markdown';
+import { answerMarkdown, markdown, type Citation, type Visualization } from './markdown';
 import { updateAnswer } from './visualization';
 import type { ResponseAnnotation } from './types';
 import type { ReachClient } from './api';
@@ -100,10 +100,15 @@ export function renderMarkdown(container: HTMLElement, body: string, annotations
     return pre.outerHTML;
   };
   const visuals = new Map<string, Visualization>();
-  const parser = assistant && body.includes('\uE200visualize\uE202') ? answerMarkdown(visual => {
+  const citations = new Map<string, Citation>();
+  const parser = assistant && (body.includes('\uE200visualize\uE202') || body.includes(':codex-')) ? answerMarkdown(visual => {
     const id = `visual-${crypto.randomUUID()}`;
     visuals.set(id, visual);
     return `<div id="${id}"></div>`;
+  }, citation => {
+    const id = `cite-${crypto.randomUUID()}`;
+    citations.set(id, citation);
+    return `<span id="${id}"></span>`;
   }) : markdown;
   template.innerHTML = parser.parse(body, { async: false, renderer });
   // The desktop renderer concatenates block elements without HTML formatting whitespace.
@@ -153,6 +158,8 @@ export function renderMarkdown(container: HTMLElement, body: string, annotations
     retry.disabled = true;
     picture.replaceWith(wrapper);
     wrapper.append(picture, retry);
+    // A linked image should open one viewer. Keep retry taps inside the frame too.
+    wrapper.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); });
     const load = async (refresh = false) => {
       retry.hidden = false;
       retry.disabled = true;
@@ -169,35 +176,37 @@ export function renderMarkdown(container: HTMLElement, body: string, annotations
     picture.setAttribute('role', 'button');
     picture.setAttribute('aria-label', `放大 ${picture.alt || '图片'}`);
     picture.addEventListener('click', () => openPreview(attachment, client));
-    picture.addEventListener('keydown', event => { if (event.key === 'Enter') openPreview(attachment, client); });
+    picture.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      picture.click();
+    });
     retry.addEventListener('click', () => void load(true));
     void load();
   }
-  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  while (walker.nextNode()) texts.push(walker.currentNode as Text);
-  for (const text of texts) {
-    if (text.parentElement?.closest('code, pre, a, button')) continue;
-    const pattern = /:codex-annotation\{index="([1-9]\d*)"(?:\s+id="([^"{}]+)")?\}/g;
-    const fragment = document.createDocumentFragment();
-    let end = 0;
-    for (const match of text.data.matchAll(pattern)) {
-      const index = Number(match[1]) - 1;
-      const id = match[2];
+  for (const [slot, value] of citations) {
+    const placeholder = template.content.getElementById(slot);
+    if (!placeholder) continue;
+    const marker = document.createElement('button');
+    marker.type = 'button';
+    marker.className = 'annotation-marker';
+    if (value.kind === 'file') {
+      const name = value.path.split(/[/\\]/).at(-1)!;
+      marker.classList.add('file-citation');
+      marker.textContent = [name, value.range].filter(Boolean).join(' · ');
+      marker.title = [name, value.sheet, value.range].filter(Boolean).join(' · ');
+      marker.dataset.sourceText = marker.textContent;
+      marker.addEventListener('click', () => void openReader(value, client, root));
+    } else {
+      const { index, id } = value;
       const annotation = id ? annotations.find(item => item.id === id) : annotations[index];
-      if (!id && !annotation) continue;
-      fragment.append(text.data.slice(end, match.index));
-      const marker = document.createElement('button');
-      marker.type = 'button';
-      marker.className = 'annotation-marker';
-      marker.textContent = `引用 ${index + 1}`;
       const nativeLabel = ['zh-CN', 'zh-Hans'].includes(client?.connection.desktopLocale ?? '') ? '注释' : 'Annotation';
       marker.dataset.sourceText = `${nativeLabel} ${index + 1}`;
+      marker.disabled = !annotation && !id;
+      marker.textContent = `引用 ${index + 1}${marker.disabled ? ' · 来源暂不可用' : ''}`;
       marker.addEventListener('click', () => onAnnotation(index, annotation, id));
-      fragment.append(marker);
-      end = match.index! + match[0].length;
     }
-    if (end) { fragment.append(text.data.slice(end)); text.replaceWith(fragment); }
+    placeholder.replaceWith(marker);
   }
   if (navigation) renderThreadMarkers(template.content, navigation);
   for (const code of template.content.querySelectorAll('pre > code.language-diff, pre > code.language-patch')) {

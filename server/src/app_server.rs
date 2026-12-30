@@ -242,16 +242,13 @@ impl AppServerClient {
                     json!({"threadId":thread_id,"turnId":turn.id,"limit":2,"sortDirection":"asc"}),
                 )
                 .await?;
-            let input = opening["data"]
+            let items = opening["data"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|entry| &entry["item"])
-                .find(|item| item["type"] != "contextCompaction")
-                .filter(|item| item["type"] == "userMessage")
-                .map(|item| item["content"].clone())
-                .unwrap_or(Value::Null);
-            model::associate_annotations(turn, model::annotations_from_input(&input));
+                .map(|entry| &entry["item"]);
+            let annotations = model::opening_annotations(items).unwrap_or_default();
+            model::associate_annotations(turn, annotations);
         }
         let mut result = json!({
             "id":thread_id,"title":model::text(thread,"name"),"cwd":thread["cwd"],

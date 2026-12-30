@@ -34,9 +34,6 @@
 .attachment-remove { grid-column: 2; grid-row: 1; align-self: start; min-width: 28px; min-height: 28px; border: 0; border-radius: 6px; padding: 0 4px; background: transparent; color: #526558; font-size: 20px; line-height: 1; }
 .attachment-feedback { grid-column: 1 / -1; color: #6d786e; font-size: 11px; }
 .attachment-copy-input { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.attachment-preview { width: min(800px, calc(100vw - 28px)); }
-.attachment-preview .dialog-header h2 { min-width: 0; overflow-wrap: anywhere; }
-.attachment-preview-image { display: block; max-width: 100%; max-height: calc(100dvh - 160px); object-fit: contain; margin: 0 auto; }
 .attachment-preview > .quiet { margin-top: 12px; }
 .attachment-thumbnail { flex-shrink: 0; width: 40px; height: 40px; object-fit: cover; vertical-align: middle; border-radius: 6px; }
 .attachment-manager { max-height: 80dvh; }
@@ -52,7 +49,19 @@
 .reader-body { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; }
 .reader-body iframe { width: 100%; height: 100%; border: 0; }
 .reader-body pre { white-space: pre; font: 13px/1.6 Consolas, monospace; overflow-x: auto; }
-.reader-image { max-width: 100%; height: auto; }
+.task-dialog.reader-dialog.image-viewer {
+  width: 100%; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0;
+  padding: calc(8px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) var(--safe-area-inset-right, env(safe-area-inset-right, 0px)) var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+}
+.image-viewer > :not(.reader-body) { margin-inline: 12px; }
+.image-viewer .reader-body { display: flex; flex-direction: column; overflow: hidden; }
+.image-viewport { position: relative; flex: 1; overflow: hidden; min-height: 0; touch-action: none; user-select: none; background: #e9ece8; cursor: grab; }
+.image-viewport:active { cursor: grabbing; }
+.reader-image { position: absolute; top: 0; left: 0; transform-origin: 0 0; max-width: none; pointer-events: none; }
+.image-zoom { flex-shrink: 0; display: flex; align-items: center; justify-content: center; padding: 4px 0; }
+.image-zoom .quiet { min-width: 48px; font-size: 14px; padding: 6px; }
+.image-zoom .quiet[aria-label] { font-size: 22px; }
+.image-zoom output { min-width: 54px; font-size: 14px; text-align: center; font-variant-numeric: tabular-nums; }
 .reader-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .reader-controls { flex-shrink: 0; max-height: 35%; overflow-y: auto; border-bottom: 1px solid #dce3d8; }
 .reader-path { width: 100%; margin: 4px 0; font-size: 12px; overflow-wrap: anywhere; user-select: all; }

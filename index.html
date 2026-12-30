@@ -111,7 +111,7 @@
             <button id="wake-delivery" class="quiet" type="button" hidden>再次唤醒桌面</button>
             <button id="resolve-delivery" class="quiet" type="button" hidden>已核对，恢复编辑</button>
           </div>
-          <div id="prediction" class="prediction" hidden>
+          <div id="prediction" class="prediction" aria-live="polite" hidden>
             <button id="accept-prediction" type="button" class="quiet"><span id="prediction-text"></span><span aria-hidden="true">↙</span></button>
             <button id="dismiss-prediction" type="button" class="quiet" aria-label="忽略这条预测">×</button>
           </div>
@@ -124,6 +124,7 @@
             <div class="composer-tools">
             <button id="files-button" class="quiet" type="button" aria-label="添加内容"></button>
             <button id="parameters-button" class="quiet" type="button">沿用会话参数</button>
+            <button id="predict-button" type="button" class="quiet" hidden><span>预测</span><small>可能消耗额度</small></button>
             <button id="queue-button" type="button" class="quiet" aria-label="待发队列" hidden></button>
             <button id="send-mode-button" class="quiet" type="button" aria-label="选择发送方式" aria-haspopup="dialog" hidden></button>
             <button id="send-button" class="send" type="submit">发送</button>
@@ -181,10 +182,6 @@
           <p class="field-note" id="speed-note" hidden>保存后调整电脑上当前模型的速度。加速可能额外消耗额度。</p>
           <fieldset id="permission-mode-fields" hidden><legend>权限模式</legend><div id="permission-modes"></div></fieldset>
           <p id="permission-status" class="field-note" role="status"></p>
-          <label class="prediction-choice">
-            <input type="checkbox" id="prediction-enabled">
-            <span>为此对话开启提示词预测<small>用最近一轮问答片段单独生成下一句，可能消耗额度。点击建议只填入草稿。</small></span>
-          </label>
           <p id="options-error" class="form-error" role="alert" hidden></p>
           <button id="save-options" class="primary" type="submit">保存</button>
         </form>

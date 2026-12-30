@@ -156,8 +156,8 @@ public class TaskFlowTest {
         evaluate(webView, "document.querySelector('#message-input').value='DRAFT_BEFORE_SAVE'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); null");
         evaluate(webView, "document.querySelector('#parameters-button').click(); null");
         await(webView, "document.querySelector('#options-dialog').open && !document.querySelector('#control-note').hidden && !document.querySelector('#options-model-persistent').hidden");
-        assertEquals("false", evaluate(webView, "document.querySelector('#prediction-enabled').checked"));
-        evaluate(webView, "document.querySelector('#options-model-persistent').click(); document.querySelector('#prediction-enabled').click(); null");
+        assertEquals("true", evaluate(webView, "!document.querySelector('#prediction-enabled') && document.querySelector('#predict-button').hidden"));
+        evaluate(webView, "document.querySelector('#options-model-persistent').click(); null");
         assertEquals("true", evaluate(webView, "document.querySelector('#options-model').value==='fixture-deep' && document.querySelector('#options-thinking').value==='persistent'"));
         evaluate(webView, "document.querySelector('#options-form').requestSubmit(); document.querySelector('#options-form').requestSubmit(); null");
         await(webView, "document.querySelector('#options-dialog').open && document.querySelector('#options-error').textContent.includes('占用') && !document.querySelector('#save-options').disabled");
@@ -179,6 +179,9 @@ public class TaskFlowTest {
         assertEquals(1, beforeSend.getJSONArray("parameterRequests").length());
         assertEquals(0, beforeSend.getJSONArray("predictionRequests").length());
         evaluate(webView, "document.querySelector('#message-input').value='PERSISTENT_CHECK'; document.querySelector('#message-input').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#message-form').requestSubmit(); null");
+        await(webView, "!document.querySelector('#predict-button').hidden && !document.querySelector('#predict-button').disabled");
+        assertEquals(0, stats().getJSONArray("predictionRequests").length());
+        evaluate(webView, "document.querySelector('#predict-button').click(); document.querySelector('#predict-button').click(); null");
         await(webView, "!document.querySelector('#prediction').hidden && document.querySelector('#prediction-text').textContent==='补一份验证结果'");
         JSONObject saved = stats();
         assertEquals(2, saved.getJSONArray("parameterRequests").length());

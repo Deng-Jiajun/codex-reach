@@ -33,6 +33,18 @@ test('an existing SQLite cache migrates and retains origin when reopening a chat
     await cache.save('server', page, null);
     const reopened = new ChatCache(); await reopened.open();
     assert.deepEqual((await reopened.load('server', 'child')).origin, page.origin);
+    const annotations = [{ id: 'source-1', text: '摘录🙂', annotation: '重新核对',
+      source: { messageId: 'original', startOffset: 4, endOffset: 8 } }];
+    const text = '按 :codex-annotation{index="1" id="source-1"} 核对 :codex-file-citation{path="C:/demo.xlsx" sheet="清单" range="A2:B5"}'
+      + '\n\n\uE200visualize\uE202{"path":"C:/Example/segment-controls.html"}\uE201';
+    const turns = [{ id: 'turn', status: 'completed', messages: [
+      { id: 'input', kind: 'user', phase: null, text: '核对', responseAnnotations: annotations },
+      { id: 'follow-up', kind: 'user', phase: null, text: '另一次选段', steering: true,
+        responseAnnotations: [{ id: 'later', text: '追问内容', annotation: '' }] },
+      { id: 'answer', kind: 'assistant', phase: 'final_answer', text, requestAnnotations: annotations },
+    ] }];
+    await cache.save('server', { ...page, turns }, 'revision');
+    assert.deepEqual((await reopened.load('server', 'child')).turns, turns);
     await reopened.save('another-server', { ...page, origin: null }, null);
     assert.deepEqual((await reopened.load('server', 'child')).origin, page.origin);
     assert.equal((await reopened.load('another-server', 'child')).origin, null);

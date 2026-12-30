@@ -471,6 +471,29 @@ mod tests {
 
     use super::*;
     #[test]
+    fn inline_positions_round_trip_alongside_previously_queued_messages() {
+        let queue = Queue::open(FilePath::new(":memory:")).unwrap();
+        let mut input = crate::SendRequest {
+            request_id: "legacy".into(),
+            prompt: "older".into(),
+            options: TurnOptions::default(),
+        };
+        queue.add("chat", &input).unwrap();
+        input.request_id = "inline".into();
+        input.prompt = "按@标准核对".into();
+        let options = json!({
+            "skills": [{"name":"标准","path":"C:/skill.md"}],
+            "mentionPositions": [{"kind":"skill","start":1,"id":"C:/skill.md","standalone":false}]
+        });
+        input.options = serde_json::from_value(options.clone()).unwrap();
+        queue.add("chat", &input).unwrap();
+        let rows = queue.list(Some("chat")).unwrap();
+        assert_eq!(serde_json::to_value(&rows[0].options).unwrap(), json!({}));
+        assert_eq!(serde_json::to_value(&rows[1].options).unwrap(), options);
+        assert_eq!(rows[1].prompt, input.prompt);
+    }
+
+    #[test]
     fn queued_messages_cannot_be_retargeted_to_an_active_turn() {
         let queue = Queue::open(FilePath::new(":memory:")).unwrap();
         let mut input = crate::SendRequest {

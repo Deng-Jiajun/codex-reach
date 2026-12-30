@@ -2,6 +2,7 @@ import { showDialog, setIcon, icon } from './ui';
 import type { ReachClient } from './api';
 import { uploadFiles, renderUploadTasks } from './uploads';
 import { computerImage, displayImage, saveImage, openReader } from './reader';
+import { mountImageViewer } from './image-viewer';
 import './files.css';
 
 export type FileAttachment = { path: string; name: string; directory: boolean; image: boolean; url?: string };
@@ -213,31 +214,18 @@ export function openPreview(attachment: MessageAttachment, client?: ReachClient 
   const tools = element('div', '', 'reader-controls'); tools.hidden = true;
   const more = button(''); setIcon(more, 'more', '阅读操作'); more.setAttribute('aria-expanded', 'false');
   more.addEventListener('click', () => { tools.hidden = !tools.hidden; more.setAttribute('aria-expanded', String(!tools.hidden)); });
-  const expand = button('');
-  const resize = (full: boolean) => {
-    dialog.classList.toggle('reader-full', full);
-    setIcon(expand, full ? 'collapse' : 'expand', full ? '收起阅读面板' : '展开阅读面板');
-  };
-  resize(false);
-  expand.addEventListener('click', () => resize(!dialog.classList.contains('reader-full')));
-  header.append(more, expand);
-  let startY = 0;
-  header.addEventListener('touchstart', event => { startY = event.touches[0].clientY; }, { passive: true });
-  header.addEventListener('touchend', event => {
-    const distance = event.changedTouches[0].clientY - startY;
-    if (Math.abs(distance) > 40) resize(distance < 0);
-  });
+  header.append(more);
   const status = element('p', '正在读取图片…', 'field-note');
   status.setAttribute('role', 'status');
   const error = element('p', '', 'form-error');
   error.hidden = true;
-  const picture = element('img', '', 'attachment-preview-image');
+  const picture = element('img');
   picture.alt = attachment.name;
   picture.referrerPolicy = 'no-referrer';
   picture.hidden = true;
   const retry = button('重试');
   retry.hidden = true;
-  const body = element('div', '', 'reader-body'); body.append(picture);
+  const body = element('div', '', 'reader-body');
   dialog.append(tools, status, error, body, retry);
   const save = button('保存原图片到手机');
   save.addEventListener('click', async () => {
@@ -286,6 +274,7 @@ export function openPreview(attachment: MessageAttachment, client?: ReachClient 
   });
   picture.addEventListener('error', () => { if (dialog.open) showFailure('图片无法显示，请重试'); });
   retry.addEventListener('click', () => void load(true));
+  mountImageViewer(dialog, body, picture);
   showDialog(dialog);
   void load();
 }

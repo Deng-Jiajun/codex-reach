@@ -27,6 +27,27 @@ test('a complete replacement removes the edited turn id', () => {
   assert.equal(result.hasMore, false);
 });
 
+test('a live slice without the opening request keeps only the same answer’s confirmed annotations', () => {
+  const source = [{ id: 'original', text: '原选段', annotation: '' }];
+  const answer = { id: 'answer', kind: 'assistant', phase: 'final_answer', text: '按 :codex-annotation{index="1"} 核对' };
+  const current = [{ ...turn('t'), messages: [
+    { id: 'later', kind: 'user', steering: true, responseAnnotations: [{ id: 'another', text: '追加选段' }] },
+    { ...answer, requestAnnotations: source },
+  ] }];
+  const updated = { ...answer, text: answer.text + '。' };
+  const incoming = [{ ...turn('t'), messages: [updated] }];
+  for (const complete of [false, true]) {
+    const merged = mergeTail(current, incoming, complete)[0].messages.at(-1);
+    assert.deepEqual(merged, { ...updated, requestAnnotations: source });
+    assert.equal(updated.requestAnnotations, undefined);
+  }
+  for (const item of [
+    { ...turn('t'), messages: [{ ...updated, requestAnnotations: [] }] },
+    { ...turn('t'), messages: [{ ...updated, id: 'new' }] },
+    { ...turn('edited'), messages: [updated] },
+  ]) assert.deepEqual(mergeTail(current, [item], true), [item]);
+});
+
 test('an unanchored partial stream asks its caller to refresh history', () => {
   assert.equal(mergeTail([turn('old')], [turn('new')], false), null);
 });

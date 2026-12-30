@@ -1,12 +1,10 @@
 import { showDialog } from './ui';
 import type { ReachClient } from './api';
 import type { FileAttachment } from './files';
-import type { Skill, Thread, ThreadReference } from './types';
+import type { ContextTarget, Skill, Thread } from './types';
 import { threadTitle } from './thread-list';
 
-type Selection = { kind: 'skill'; value: Skill } | { kind: 'file'; value: FileAttachment } | { kind: 'thread'; value: ThreadReference };
-
-export function openContextPicker(client: ReachClient, scope: { chatId?: string; projectId?: string }, onSelect: (selection: Selection) => void): void {
+export function openContextPicker(client: ReachClient, scope: { chatId?: string; projectId?: string }, onSelect: (selection: ContextTarget) => void): HTMLDialogElement {
   const dialog = document.createElement('dialog');
   dialog.className = 'task-dialog context-picker';
   dialog.innerHTML = '<div class="dialog-header"><button type="button" class="quiet context-close" aria-label="返回">‹</button><h2>添加引用</h2></div><div class="context-tabs"><button type="button" class="quiet" data-kind="skills">Skill</button><button type="button" class="quiet" data-kind="files">项目文件</button><button type="button" class="quiet" data-kind="threads">对话</button></div><input type="search" aria-label="筛选引用" placeholder="输入关键词"><p class="field-note context-status" role="status"></p><div class="context-results"></div><button type="button" class="quiet context-more" hidden>继续读取对话</button>';
@@ -26,9 +24,16 @@ export function openContextPicker(client: ReachClient, scope: { chatId?: string;
     const description = document.createElement('span'); description.textContent = detail;
     button.append(name, description);
     button.addEventListener('click', async () => {
+      const page = request;
       button.disabled = true;
-      try { await select(); dialog.close(); }
-      catch (error) { status.textContent = error instanceof Error ? error.message : String(error); button.disabled = false; }
+      try {
+        await select();
+        if (dialog.open && request === page) dialog.close();
+      } catch (error) {
+        if (!dialog.open || request !== page) return;
+        status.textContent = error instanceof Error ? error.message : String(error);
+        button.disabled = false;
+      }
     });
     results.append(button);
   }
@@ -36,7 +41,7 @@ export function openContextPicker(client: ReachClient, scope: { chatId?: string;
     results.replaceChildren();
     const query = search.value.toLocaleLowerCase();
     for (const thread of threads.filter(thread => `${thread.title} ${thread.cwd}`.toLocaleLowerCase().includes(query))) {
-      row(threadTitle(thread), thread.cwd, () => onSelect({ kind: 'thread', value: { id: thread.id, title: thread.title } }));
+      row(threadTitle(thread), thread.cwd, () => onSelect({ kind: 'thread', value: { id: thread.id, title: threadTitle(thread) } }));
     }
     status.textContent = `搜索已读取的 ${threads.length} 个对话${cursor ? '，可继续读取' : ''}`;
     more.hidden = !cursor;
@@ -69,6 +74,7 @@ export function openContextPicker(client: ReachClient, scope: { chatId?: string;
           const path = /^(?:[A-Za-z]:|[\\/])/.test(file.path) ? file.path : `${file.root}/${file.path}`;
           row(file.file_name, file.path, async () => {
             const resolved = await client.request<{ attachments: FileAttachment[] }>('/files/resolve', 'POST', { paths: [path] });
+            if (!dialog.open || token !== request) return;
             onSelect({ kind: 'file', value: resolved.attachments[0] });
           });
         }
@@ -85,20 +91,5 @@ export function openContextPicker(client: ReachClient, scope: { chatId?: string;
   more.addEventListener('click', () => void load(true));
   dialog.addEventListener('close', () => { request++; clearTimeout(timer); dialog.remove(); }, { once: true });
   document.body.append(dialog); showDialog(dialog); void load();
-}
-
-export function bindMention(input: HTMLTextAreaElement, open: (picked: () => void) => void): void {
-  input.addEventListener('input', event => {
-    if ((event as InputEvent).data !== '@') return;
-    const end = input.selectionStart;
-    if (!/(?:^|\s)@$/.test(input.value.slice(0, end))) return;
-    const original = input.value;
-    open(() => {
-      if (input.value === original) {
-        input.value = original.slice(0, end - 1) + original.slice(end);
-        input.setSelectionRange(end - 1, end - 1);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-    });
-  });
+  return dialog;
 }

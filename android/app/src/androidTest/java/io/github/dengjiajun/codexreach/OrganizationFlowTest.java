@@ -282,6 +282,8 @@ public class OrganizationFlowTest {
         assertTrue(prompt.endsWith("## My request:\n" + QUOTED_DRAFT));
         JSONObject annotation = new JSONArray(prompt.split("<response-annotations>\n", 2)[1].split("\n</response-annotations>", 2)[0]).getJSONObject(0);
         assertEquals("QUOTE_SOURCE_LINE", annotation.getString("text"));
+        assertTrue(!annotation.getString("id").isEmpty());
+        assertTrue(prompt.contains(":codex-annotation{index=\"1\" id=\"" + annotation.getString("id") + "\"}"));
         assertEquals("只针对这一段核查", annotation.getString("annotation"));
         assertEquals("organization-answer", annotation.getJSONObject("source").getString("messageId"));
         assertEquals(0, annotation.getJSONObject("source").getInt("startOffset"));
@@ -297,6 +299,15 @@ public class OrganizationFlowTest {
         await(webView, "document.querySelector('#delivery-note').hidden && document.querySelector('#selected-files').hidden && document.querySelector('#messages').textContent.includes('ORGANIZATION_ATTACHMENTS_OK')");
         assertComposer(webView, "附件发送期间的新草稿");
         assertEquals("true", evaluate(webView, "document.querySelector('#selected-annotations').hidden && document.querySelectorAll('#messages article.user .annotation-card').length===1 && !document.querySelector('#messages').textContent.includes('<response-annotations>')"));
+        String reply = "[...document.querySelectorAll('#messages .assistant .message-content')].at(-1)";
+        assertEquals("true", evaluate(webView, "!" + reply + ".textContent.includes(':codex-') && " + reply + ".querySelector('.annotation-marker').textContent==='引用 1' && " + reply + ".querySelector('.file-citation').textContent==='测试用例.xlsx · A434:E473'"));
+        evaluate(webView, reply + ".querySelector('.annotation-marker').click(); null");
+        await(webView, "document.querySelector('.annotation-detail[open]')?.textContent.includes('QUOTE_SOURCE_LINE') && document.querySelector('.annotation-detail').textContent.includes('只针对这一段核查')");
+        evaluate(webView, "document.querySelector('.annotation-detail .dialog-close').click(); null");
+        evaluate(webView, reply + ".querySelector('.file-citation').click(); null");
+        await(webView, "document.querySelector('.reader-location')?.textContent==='主流程测试用例 · A434:E473' && document.querySelector('.reader-dialog').textContent.includes('此格式可保存到手机后打开')");
+        evaluate(webView, "document.querySelector('.reader-dialog .dialog-close').click(); null");
+        assertComposer(webView, "附件发送期间的新草稿");
         assertEquals("true", evaluate(webView, "[...document.querySelectorAll('#messages article.user')].at(-1).querySelectorAll('.attachment-chip').length===2 && Boolean(document.querySelector('#messages .attachment-more'))"));
         evaluate(webView, "document.querySelector('#messages .attachment-more').click();null");
         await(webView, "document.querySelectorAll('.attachment-manager .attachment-chip').length===4");
@@ -341,6 +352,11 @@ public class OrganizationFlowTest {
     private void verifyPreview(WebView webView, String name) throws Exception {
         await(webView, "document.querySelector('.reader-dialog')?.open && document.querySelector('.reader-image')?.complete && document.querySelector('.reader-image').naturalWidth===1");
         assertEquals("true", evaluate(webView, "document.querySelector('.reader-image').alt===" + JSONObject.quote(name)));
+        await(webView, "Boolean(document.querySelector('.reader-dialog.image-viewer')) && document.querySelector('.image-zoom output')?.textContent==='100%'");
+        evaluate(webView, "document.querySelector('.image-zoom [aria-label=放大图片]').click(); null");
+        assertEquals("true", evaluate(webView, "document.querySelector('.image-zoom output').textContent==='150%' && document.querySelector('.reader-image').getBoundingClientRect().width>1"));
+        clickNamedButton(webView, "document.querySelector('.image-zoom')", "适应");
+        assertEquals("true", evaluate(webView, "document.querySelector('.image-zoom output').textContent==='100%'"));
         evaluate(webView, "document.querySelector('.reader-dialog .dialog-close').click(); null");
         await(webView, "!document.querySelector('.reader-dialog')");
     }

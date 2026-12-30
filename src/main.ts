@@ -2,6 +2,7 @@ import { showDialog, closeTopDialog, setIcon, setAction, resizeComposer, type Ic
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { renderMarkdown, copyText, sourceText, sourceRange, rangeOffsets } from './message-content';
+import { streamingAnswer } from './markdown';
 import { ReachClient, ReachError } from './api';
 import { clearVersionPanel, showVersionPanel } from './version-panel';
 import { ChatCache } from './cache';
@@ -15,13 +16,14 @@ import { openFilePicker, openAttachmentManager, renderAttachments, type FileAtta
 import { recoverUploads, uploadCount } from './uploads';
 import { groupThreads, threadTitle, threadProject, directoryKey, type Grouping } from './thread-list';
 import { openReader } from './reader';
-import { openContextPicker, bindMention } from './context-picker';
+import { bindMentions } from './mention-editor';
+import { splitMentions, withMentions } from './mentions';
 import { openQueue, type QueueItem } from './queue';
 import { planSend, type SendMode } from './send-mode';
 import { openChanges, openDeletion } from './organization';
 import { connectNotifications, initializeNotifications, openNotificationSettings, type TaskEvent } from './notifications';
 import { annotationPrompt, createSelectionToolbar, openAnnotation, openAnnotationDetail, renderAnnotations } from './chat-actions';
-import type { Connection, EditableTurn, HistoryPage, LiveView, Message, ModelChoice, Project, QuestionReply, Receipt, ResponseAnnotation, Skill, Thread, ThreadReference, Turn, TurnOptions } from './types';
+import type { Connection, EditableTurn, HistoryPage, LiveView, Mention, Message, ModelChoice, Project, QuestionReply, Receipt, ResponseAnnotation, Skill, Thread, ThreadReference, Turn, TurnOptions } from './types';
 import './style.css';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -58,7 +60,7 @@ let inboxRefreshing = false;
 const projectFilter = element<HTMLSelectElement>('project-filter');
 const searchInput = element<HTMLInputElement>('thread-search');
 const messageInput = element<HTMLTextAreaElement>('message-input');
-const predictionEnabled = element<HTMLInputElement>('prediction-enabled');
+const predictButton = element<HTMLButtonElement>('predict-button');
 let prediction: PredictionTarget | null = null;
 const sendButton = element<HTMLButtonElement>('send-button');
 const olderButton = element<HTMLButtonElement>('older-button');
@@ -168,6 +170,8 @@ let liveModel = '';
 let liveThinking = '';
 let pending: { requestId: string; prompt: string; status?: string; error?: string; options?: TurnOptions; questionReplies?: QuestionReply[]; annotations?: ResponseAnnotation[]; queued?: boolean } | null = null;
 let queueItems: QueueItem[] = [];
+let queueChecked = false;
+let queueRequest = 0;
 let notificationTarget: TaskEvent | null = null;
 let applicationReady = false;
 let cacheTimer: ReturnType<typeof setTimeout> | undefined;
@@ -235,6 +239,7 @@ function renderConnection(): void {
 
 function stopUpdates(): void {
   dismissPrediction();
+  queueChecked = false;
   generation += 1;
   clearTimeout(inboxRetryTimer);
   inboxRetryTimer = undefined;
@@ -975,7 +980,7 @@ async function openChat(id: string, pinned?: boolean, options: { related?: boole
   questionReplies = readStored<QuestionReply[]>(storageKey('question-replies', id)) ?? [];
   questionDrafts = readStored<QuestionReply[]>(storageKey('question-drafts', id)) ?? pending?.questionReplies ?? [];
   turnOptions = readStored<TurnOptions>(storageKey('options', id)) ?? {};
-  messageInput.value = localStorage.getItem(storageKey('draft', id)) ?? '';
+  messageEditor.set(localStorage.getItem(storageKey('draft', id)) ?? '', readStored<Mention[]>(storageKey('mentions', id)) ?? []);
   element('message-form').classList.toggle('expanded', visit?.expanded ?? false);
   localStorage.setItem(storageKey('last-chat'), id);
   showView('chat');
@@ -1074,7 +1079,7 @@ async function followChat(id: string, token: number): Promise<void> {
       selected.turns = merged;
       canControl = true;
       runtimeChecked = true;
-      if (runtimeStatus !== view.status) void refreshQueue();
+      if (runtimeStatus !== view.status) { queueChecked = false; void refreshQueue(); }
       if (view.title) {
         selected.title = view.title;
         const pinned = threads.find(thread => thread.id === id && thread.pinned);
@@ -1185,7 +1190,7 @@ async function showAnnotationSource(annotation: ResponseAnnotation): Promise<voi
   }
 }
 
-function renderMessage(message: Message, key: string, answers: Map<string, string>, process = false): HTMLElement {
+function renderMessage(message: Message, key: string, answers: Map<string, string>, process = false, streaming = false): HTMLElement {
   let node = renderedMessages.get(key);
   if (!node) {
     node = document.createElement('article');
@@ -1235,7 +1240,7 @@ function renderMessage(message: Message, key: string, answers: Map<string, strin
   } else details?.replaceWith(content);
   const questionText = message.questions?.map(question => [question.title, ...(question.options ?? []).map(option => `- ${option}`)].join('\n')).join('\n\n');
   const body = message.questionReplies?.length ? message.questionReplies.map(reply => `${reply.question}\n${reply.answer}`).join('\n\n')
-    : questionText === message.text ? '' : message.text;
+    : questionText === message.text ? '' : streaming && message.kind === 'assistant' ? streamingAnswer(message.text) : message.text;
   const annotations = messageAnnotations.get(key) ?? [];
   node.dataset.copyText = [...(message.responseAnnotations ?? []).map((annotation, index) =>
     `引用 ${index + 1}\n${annotation.text}${annotation.annotation ? `\n${annotation.annotation}` : ''}`), body].filter(text => text.trim()).join('\n\n');
@@ -1308,19 +1313,20 @@ function renderProcess(group: MessageGroup, turn: Turn, answers: Map<string, str
     : turn.status === 'interrupted' ? '执行过程（已停止）' : '执行过程';
   const preview = node.querySelector<HTMLElement>('.process-preview')!;
   const progress = group.messages.slice().reverse().find(message => message.kind === 'assistant');
-  preview.textContent = active ? progress?.text.trim().split('\n')[0] ?? '' : '';
-  preview.hidden = !preview.textContent;
   const messages = node.querySelector<HTMLElement>('.process-messages')!;
   let position = messages.firstElementChild;
   const usedRecords = new Set<HTMLElement>();
   for (const records of groupProcessMessages(group.messages)) {
     const message = records.messages[0];
     const item = records.kind ? renderProcessRecords(records, turn, answers, usedRecords)
-      : renderMessage(message, `${turn.id}:${message.id}`, answers, true);
+      : renderMessage(message, `${turn.id}:${message.id}`, answers, true, active && message === turn.messages.at(-1));
     if (item !== position) messages.insertBefore(item, position);
     position = item.nextElementSibling;
   }
   while (position) { const next = position.nextElementSibling; position.remove(); position = next; }
+  const progressContent = active && progress && renderedMessages.get(`${turn.id}:${progress.id}`)?.querySelector('.message-content');
+  preview.textContent = progressContent ? sourceText(progressContent, false).trim().split('\n')[0] : '';
+  preview.hidden = !preview.textContent;
   return node;
 }
 
@@ -1330,43 +1336,60 @@ function dismissPrediction(): void {
   element('prediction-text').textContent = '';
 }
 
-function updatePrediction(hasContent: boolean): void {
+function availablePrediction(): PredictionTarget | null {
   const ready = selected && client && connected && currentView === 'chat' && foreground && !document.hidden
     && !opening && historyLoaded && !syncing && !historyError && !streamError && runtimeChecked
-    && !hasContent && !messageInput.value && !pending && !liveWaiting && !liveRequests.length
-    && !interaction && !stopOperation && !queueItems.some(item => !['accepted', 'cancelled'].includes(item.status))
-    && localStorage.getItem(storageKey('prediction', selected.id)) === 'on';
-  const target = ready ? predictionTarget(selected?.turns.at(-1), runtimeStatus) : null;
-  if (prediction && target && matchesAnswer(prediction, target)) return;
-  if (prediction) dismissPrediction();
-  if (!target || !selected || !client) return;
-  const key = storageKey('predicted-answer', selected.id);
-  const marker = JSON.stringify(target);
-  if (localStorage.getItem(key) === marker) return;
-  // Remember the attempt before sending. Polling or reopening must never spend twice.
-  localStorage.setItem(key, marker);
+    && !messageInput.value && !selectedFiles.length && !selectedSkills.length && !selectedThreads.length && !selectedAnnotations.length
+    && !uploadCount(client, storageKey('attachments', selected.id)) && !pending && !liveWaiting && !liveRequests.length
+    && !interaction && !stopOperation && queueChecked && !queueItems.some(item => !['accepted', 'cancelled'].includes(item.status));
+  return ready ? predictionTarget(selected?.turns.at(-1), runtimeStatus) : null;
+}
+
+function renderPrediction(): void {
+  const target = availablePrediction();
+  if (prediction && (!target || !matchesAnswer(prediction, target))) dismissPrediction();
+  predictButton.hidden = !target || !element('prediction').hidden;
+  predictButton.disabled = Boolean(prediction);
+  predictButton.querySelector('span')!.textContent = prediction ? '预测中…' : '预测';
+}
+
+predictButton.addEventListener('click', async () => {
+  const target = availablePrediction();
+  if (!target || !selected || !client || prediction) return;
+  inform();
   prediction = target;
-  void client.request<PredictionResult>(`/threads/${encodeURIComponent(selected.id)}/prediction`, 'POST', target).then(result => {
-    if (prediction !== target || !matchesAnswer(target, result) || !result.text || messageInput.value || document.hidden) return;
+  renderPrediction();
+  try {
+    const result = await client.request<PredictionResult>(`/threads/${encodeURIComponent(selected.id)}/prediction`, 'POST', target);
+    if (prediction !== target) return;
+    const latest = availablePrediction();
+    if (!latest || !matchesAnswer(target, latest) || !matchesAnswer(target, result)) return;
+    if (!result.text?.trim()) { inform('这次没有生成建议。'); return; }
     element('prediction-text').textContent = result.text;
     element('accept-prediction').setAttribute('aria-label', `填入草稿，${result.text}`);
     element('prediction').hidden = false;
     if (followLatest) scroll.scrollTop = scroll.scrollHeight;
-  }).catch(error => {
+  } catch (error) {
     if (prediction === target) inform(`暂时无法预测下一句。${errorText(error)}`);
-  });
-}
+  } finally {
+    if (prediction === target && element('prediction').hidden) dismissPrediction();
+    renderPrediction();
+  }
+});
 
-element('dismiss-prediction').addEventListener('click', dismissPrediction);
+document.addEventListener('visibilitychange', renderPrediction);
+element('dismiss-prediction').addEventListener('click', () => { dismissPrediction(); renderPrediction(); });
 element('accept-prediction').addEventListener('click', () => {
-  if (!prediction || messageInput.value || element('prediction').hidden) return;
+  renderPrediction();
+  if (!prediction || element('prediction').hidden) return;
   messageInput.value = element('prediction-text').textContent ?? '';
   messageInput.dispatchEvent(new Event('input', { bubbles: true }));
   messageInput.focus({ preventScroll: true });
 });
 
 function messageOptions(): TurnOptions {
-  return { ...turnOptions, skills: selectedSkills.map(({ name, path }) => ({ name, path })), attachments: selectedFiles, threadRefs: selectedThreads };
+  return withMentions({ ...turnOptions, skills: selectedSkills.map(({ name, path }) => ({ name, path })),
+    attachments: selectedFiles, threadRefs: selectedThreads }, messageEditor.mentions);
 }
 
 function sendPlan(options: TurnOptions, mode: SendMode) {
@@ -1376,7 +1399,7 @@ function sendPlan(options: TurnOptions, mode: SendMode) {
 function renderSendButton(): void {
   const uploading = Boolean(client && selected && uploadCount(client, storageKey('attachments', selected.id)));
   const hasContent = Boolean(messageInput.value.trim() || selectedFiles.length || selectedSkills.length || selectedThreads.length || selectedAnnotations.length || uploading);
-  updatePrediction(hasContent);
+  renderPrediction();
   const stopping = canControl && runtimeStatus === 'active' && !hasContent;
   const plan = sendPlan(messageOptions(), sendMode);
   sendButton.dataset.action = stopping ? 'stop' : 'send';
@@ -1462,7 +1485,8 @@ function renderChat(forceBottom = false): void {
   const usedGroups = new Set<HTMLElement>();
   messageAnnotations.clear();
   for (const turn of selected.turns) {
-    const annotations = turn.messages.find(message => message.kind === 'user')?.responseAnnotations ?? [];
+    const first = turn.messages[0];
+    const annotations = first?.kind === 'user' && !first.steering ? first.responseAnnotations ?? [] : [];
     for (const message of turn.messages) {
       messageAnnotations.set(`${turn.id}:${message.id}`, message.requestAnnotations ?? annotations);
     }
@@ -1474,7 +1498,7 @@ function renderChat(forceBottom = false): void {
       const message = group.messages[0];
       const active = turn.status === 'inProgress' && index === groups.length - 1;
       const node = group.process ? renderProcess(group, turn, answers, usedGroups, active)
-        : renderMessage(message, `${turn.id}:${message.id}`, answers);
+        : renderMessage(message, `${turn.id}:${message.id}`, answers, false, active);
       if (node !== position) messages.insertBefore(node, position);
       position = node.nextElementSibling;
     }
@@ -1518,14 +1542,14 @@ function renderChat(forceBottom = false): void {
     const chatId = selected!.id;
     const save = (replacement: ResponseAnnotation) => {
       if (selected?.id !== chatId) return;
-      selectedAnnotations[index] = replacement;
+      selectedAnnotations[index] = { ...replacement, id: annotation.id ?? replacement.id };
       localStorage.setItem(storageKey('annotations', chatId), JSON.stringify(selectedAnnotations));
       renderChat();
     };
     try {
       const message = await loadAnnotationSource(annotation);
       const content = document.createElement('div');
-      renderMarkdown(content, message.text, message.requestAnnotations ?? [], client, () => {}, selected?.cwd, threadNavigation);
+      renderMarkdown(content, message.text, message.requestAnnotations ?? [], client, () => {}, selected?.cwd, threadNavigation, message.kind === 'assistant');
       const nativeRange = annotation.source!.contentOffsets ?? annotation.source!;
       const range = sourceRange(content, nativeRange.startOffset, nativeRange.endOffset);
       if (!range) throw new Error('来源位置已变化');
@@ -1622,10 +1646,12 @@ async function checkReceipt(token: number): Promise<void> {
       delete turnOptions.expectedPermission;
       localStorage.setItem(storageKey('options', chatId), JSON.stringify(turnOptions));
     }
-    if (messageInput.value === request.prompt) {
-      messageInput.value = '';
+    if (!request.questionReplies && messageInput.value === request.prompt
+      && JSON.stringify(messageOptions().mentionPositions) === JSON.stringify(request.options?.mentionPositions)) {
+      messageEditor.set('');
       resizeInput();
       localStorage.removeItem(storageKey('draft', chatId));
+      localStorage.removeItem(storageKey('mentions', chatId));
     }
     if (request.options?.skills?.length) {
       const sent = new Set(request.options.skills.map(skill => skill.path));
@@ -1656,7 +1682,7 @@ async function checkReceipt(token: number): Promise<void> {
       localStorage.setItem(storageKey('question-drafts', chatId), JSON.stringify(questionDrafts));
     }
     pending = null;
-    if (request.queued) { inform('已保存到电脑待发队列'); void refreshQueue(); }
+    if (request.queued) { queueChecked = false; inform('已保存到电脑待发队列'); void refreshQueue(); }
     else if (request.options?.steerTurnId) lastFollowUpTurn = request.options.steerTurnId;
     else if (receipt.result?.delivered) inform('已发送');
     localStorage.removeItem(storageKey('pending', chatId));
@@ -1674,10 +1700,13 @@ async function checkReceipt(token: number): Promise<void> {
 async function refreshQueue(): Promise<void> {
   if (!selected || !client) return;
   const id = selected.id; const token = generation;
+  const request = ++queueRequest;
   try {
     const result = await client.request<{ items: QueueItem[] }>(`/threads/${encodeURIComponent(id)}/queue?desktop=true`);
-    if (token !== generation || selected?.id !== id) return;
-    queueItems = result.items; renderChat();
+    if (token !== generation || selected?.id !== id || request !== queueRequest) return;
+    queueItems = result.items;
+    queueChecked = true;
+    renderChat();
   } catch { /* The queue panel provides its own actionable connection feedback. */ }
 }
 
@@ -1770,14 +1799,14 @@ function showFormError(id: string, text = ''): void {
 }
 
 function newChatDraft(): NewChatDraft {
-  return {
+  return withMentions({
     permissionMode: element<HTMLSelectElement>('new-chat-permission').value,
     projectId: element<HTMLSelectElement>('new-chat-project').value || undefined,
     prompt: element<HTMLTextAreaElement>('new-chat-prompt').value,
     ...selectedParameters(newModel, newThinking),
     attachments: readStored<FileAttachment[]>(storageKey('attachments', '__new__')) ?? [],
     skills: newSkills, threadRefs: newThreads,
-  };
+  }, newEditor.mentions);
 }
 
 function saveNewChatDraft(): void {
@@ -1826,8 +1855,9 @@ async function openNewChat(): Promise<void> {
   }
   projectSelect.value = draft.projectId ?? '';
   element<HTMLSelectElement>('new-chat-permission').value = draft.permissionMode ?? creation?.emptyPermission ?? localStorage.getItem(storageKey('empty-chat-permission')) ?? 'ask';
-  element<HTMLTextAreaElement>('new-chat-prompt').value = draft.prompt;
-  newSkills = draft.skills ?? []; newThreads = draft.threadRefs ?? [];
+  const { base, mentions } = splitMentions(draft.prompt, draft);
+  newEditor.set(draft.prompt, mentions);
+  newSkills = base.skills ?? []; newThreads = base.threadRefs ?? [];
   renderNewContext();
   modelChoices = client.cachedModels();
   newFormLoading = true;
@@ -1923,15 +1953,17 @@ async function pollCreation(): Promise<void> {
           localStorage.setItem(storageKey('empty-chats'), JSON.stringify([draftThread, ...emptyChats().filter(thread => thread.id !== threadId)]));
           if (receipt.result.permissionConfirmed !== false) localStorage.setItem(storageKey('empty-chat-permission'), permission);
           localStorage.setItem(storageKey('draft', threadId), creation.prompt);
-          localStorage.setItem(storageKey('skills', threadId), JSON.stringify(creation.skills ?? []));
-          localStorage.setItem(storageKey('thread-refs', threadId), JSON.stringify(creation.threadRefs ?? []));
-          localStorage.setItem(storageKey('attachments', threadId), JSON.stringify(creation.attachments ?? []));
+          const { base, mentions } = splitMentions(creation.prompt, creation);
+          localStorage.setItem(storageKey('mentions', threadId), JSON.stringify(mentions));
+          localStorage.setItem(storageKey('skills', threadId), JSON.stringify(base.skills ?? []));
+          localStorage.setItem(storageKey('thread-refs', threadId), JSON.stringify(base.threadRefs ?? []));
+          localStorage.setItem(storageKey('attachments', threadId), JSON.stringify(base.attachments ?? []));
           localStorage.setItem(storageKey('options', threadId), JSON.stringify({ model: creation.model, thinking: creation.thinking, expectedPermission: permission }));
           if (receipt.result.firstMessageRequestId) {
-            const { model, thinking, attachments, skills, threadRefs } = creation;
+            const { model, thinking, attachments, skills, threadRefs, mentionPositions } = creation;
             localStorage.setItem(storageKey('pending', threadId), JSON.stringify({
               requestId: receipt.result.firstMessageRequestId, prompt: creation.prompt, status: 'sending',
-              options: { model, thinking, attachments, skills, threadRefs, expectedPermission: permission },
+              options: { model, thinking, attachments, skills, threadRefs, mentionPositions, expectedPermission: permission },
             }));
           }
         }
@@ -1987,7 +2019,6 @@ async function openParameters(draft = turnOptions): Promise<void> {
   const current = () => optionsDialog.open && request === dialogRequest && client === optionsClient && selected?.id === id;
   modelChoices = client.cachedModels();
   const hasLiveSettings = runtimeStatus !== null && liveModel && liveThinking;
-  predictionEnabled.checked = localStorage.getItem(storageKey('prediction', id)) === 'on';
   element('control-note').hidden = canControl;
   optionsSpeed.replaceChildren();
   element('speed-field').hidden = element('speed-note').hidden = true;
@@ -2168,7 +2199,7 @@ function renderReferences(container: HTMLElement, skills: Skill[], refs: ThreadR
         const title = document.createElement('h2'); title.textContent = item.title;
         const id = document.createElement('p'); id.textContent = item.id;
         const view = document.createElement('button'); view.className = 'quiet'; view.textContent = '查看引用对话';
-        view.addEventListener('click', () => { dialog.close(); newDialog.close(); void openChat(item.id); });
+        view.addEventListener('click', () => { dialog.close(); viewMentionThread(item.id); });
         const close = document.createElement('button'); close.className = 'quiet'; close.textContent = '关闭'; close.addEventListener('click', () => dialog.close());
         const header = document.createElement('div'); header.className = 'dialog-header'; header.append(title, close);
         dialog.append(header, id, view); dialog.addEventListener('close', () => dialog.remove(), { once: true }); document.body.append(dialog); showDialog(dialog);
@@ -2205,38 +2236,6 @@ function renderNewContext(): void {
   setIcon(element('new-manage-files'), 'file', `管理 ${files.length} 个附件${uploading ? ` · ${uploading} 项上传待处理` : ''}`);
   element('new-manage-files').dataset.count = String(files.length + uploading);
   element('new-parameters-button').textContent = newModel.value ? `${newModel.value} · ${newThinking.value}` : '使用默认设置';
-}
-
-function openContext(isNew = false, picked: () => void = () => {}): void {
-  if (!client || (isNew ? creation : !selected || pending)) return;
-  const pickerClient = client;
-  const chatId = isNew ? '__new__' : selected!.id;
-  const keys = { files: storageKey('attachments', chatId), skills: storageKey('skills', chatId), threads: storageKey('thread-refs', chatId) };
-  const projectId = isNew ? element<HTMLSelectElement>('new-chat-project').value || undefined : undefined;
-  openContextPicker(client, isNew ? { projectId } : { chatId }, selection => {
-    if (selection.kind === 'file') {
-      const files = readStored<FileAttachment[]>(keys.files) ?? [];
-      if (!files.some(file => file.path === selection.value.path)) files.push(selection.value);
-      localStorage.setItem(keys.files, JSON.stringify(files));
-    } else if (selection.kind === 'skill') {
-      const skills = isNew ? newSkills : readStored<Skill[]>(keys.skills) ?? [];
-      if (!skills.some(skill => skill.path === selection.value.path)) skills.push(selection.value);
-      if (isNew) newSkills = skills; else localStorage.setItem(keys.skills, JSON.stringify(skills));
-    } else {
-      const refs = isNew ? newThreads : readStored<ThreadReference[]>(keys.threads) ?? [];
-      if (!refs.some(thread => thread.id === selection.value.id)) refs.push(selection.value);
-      if (isNew) newThreads = refs; else localStorage.setItem(keys.threads, JSON.stringify(refs));
-    }
-    if (client !== pickerClient) return;
-    picked();
-    if (isNew) saveNewChatDraft();
-    else if (selected?.id === chatId) {
-      selectedFiles = readStored<FileAttachment[]>(keys.files) ?? [];
-      selectedSkills = readStored<Skill[]>(keys.skills) ?? [];
-      selectedThreads = readStored<ThreadReference[]>(keys.threads) ?? [];
-      renderChat();
-    }
-  });
 }
 
 function openEdit(): void {
@@ -2367,8 +2366,14 @@ element('resolve-create').addEventListener('click', () => {
   saveNewChatDraft();
 });
 element('parameters-button').addEventListener('click', () => void openParameters());
-bindMention(messageInput, picked => openContext(false, picked));
-bindMention(element<HTMLTextAreaElement>('new-chat-prompt'), picked => openContext(true, picked));
+function viewMentionThread(id: string): void {
+  if (currentView === 'chat') void openRelatedChat(id);
+  else { newDialog.close(); void openChat(id); }
+}
+const messageEditor = bindMentions(messageInput, () => client && selected && !pending
+  ? { client, scope: { chatId: selected.id }, viewThread: viewMentionThread } : null);
+const newEditor = bindMentions(element<HTMLTextAreaElement>('new-chat-prompt'), () => client && newDialog.open && !creation
+  ? { client, scope: { projectId: element<HTMLSelectElement>('new-chat-project').value || undefined }, viewThread: viewMentionThread } : null);
 element('new-parameters-button').addEventListener('click', () => showDialog(element<HTMLDialogElement>('new-parameters-dialog')));
 element('chat-menu-button').addEventListener('click', () => {
   if (selected) openThreadMenu(threads.find(thread => thread.id === selected!.id) ?? { ...selected, projectId: null, updatedAt: 0, pinned: selectedPinned });
@@ -2457,8 +2462,7 @@ optionsForm.addEventListener('submit', async event => {
   const permissions = element('permission-mode-fields');
   const mode = permissions.querySelector<HTMLInputElement>('input:checked')?.value;
   const changePermission = Boolean(mode && mode !== permissions.dataset.original);
-  const predict = predictionEnabled.checked;
-  const otherChange = Boolean(speed) || changePermission || predict !== (localStorage.getItem(storageKey('prediction', id)) === 'on');
+  const otherChange = Boolean(speed) || changePermission;
   const sameSelection = options.model === turnOptions.model && options.thinking === turnOptions.thinking;
   const showError = (text: string) => {
     showFormError('options-error', text);
@@ -2504,8 +2508,6 @@ optionsForm.addEventListener('submit', async event => {
       permissions.dataset.original = mode;
     }
     if (turnOptions.expectedPermission) options.expectedPermission = mode || permissions.dataset.original || turnOptions.expectedPermission;
-    if (predict) localStorage.setItem(storageKey('prediction', id), 'on');
-    else localStorage.removeItem(storageKey('prediction', id));
     turnOptions = options;
     localStorage.setItem(storageKey('options', id), JSON.stringify(turnOptions));
     optionsDialog.close();
@@ -2701,7 +2703,11 @@ new ResizeObserver(updateReadingActions).observe(element('messages'));
 element('jump-latest').addEventListener('click', () => { restoringScroll = null; followLatest = true; scroll.scrollTop = scroll.scrollHeight; updateReadingActions(); });
 element('jump-requests').addEventListener('click', () => element('requests').scrollIntoView({ block: 'start' }));
 messageInput.addEventListener('input', () => {
-  if (selected) localStorage.setItem(storageKey('draft', selected.id), messageInput.value);
+  if (selected) {
+    localStorage.setItem(storageKey('draft', selected.id), messageInput.value);
+    if (messageEditor.mentions.length) localStorage.setItem(storageKey('mentions', selected.id), JSON.stringify(messageEditor.mentions));
+    else localStorage.removeItem(storageKey('mentions', selected.id));
+  }
   resizeInput();
   renderSendButton();
 });

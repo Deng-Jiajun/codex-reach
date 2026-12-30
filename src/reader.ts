@@ -3,6 +3,7 @@ import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
 import { renderMarkdown } from './message-content';
 import type { ReachClient } from './api';
 import { readerPath, type ReaderReference } from './reader-path';
+import { mountImageViewer } from './image-viewer';
 
 const nativeReader = registerPlugin<{
   open(options: { url: string; name: string; kind: string; savable: boolean }): Promise<void>;
@@ -121,15 +122,25 @@ export async function openReader(reference: ReaderReference, client: ReachClient
   }
   const navigation = document.createElement('div'); navigation.className = 'reader-navigation'; navigation.hidden = true;
   dialog.append(header, controls, status, body, navigation);
+  if (typeof reference !== 'string' && (reference.sheet || reference.range)) {
+    const location = document.createElement('p');
+    location.className = 'reader-location';
+    location.textContent = [reference.sheet, reference.range].filter(Boolean).join(' · ');
+    header.after(location);
+  }
   const focused = document.activeElement;
   dialog.addEventListener('close', () => { dialog.remove(); if (focused instanceof HTMLElement) focused.focus({ preventScroll: true }); }, { once: true });
   document.body.append(dialog);
   showDialog(dialog);
 
   let loadVersion = 0;
+  let disposeImage: (() => void) | undefined;
   async function load(refresh = false): Promise<void> {
     const version = ++loadVersion;
     const current = () => dialog.open && version === loadVersion;
+    disposeImage?.();
+    disposeImage = undefined;
+    expand.hidden = false;
     body.replaceChildren(); controls.replaceChildren(); navigation.replaceChildren(); navigation.hidden = true;
     status.hidden = false; status.textContent = '正在读取…';
     try {
@@ -170,11 +181,13 @@ export async function openReader(reference: ReaderReference, client: ReachClient
         })().catch(error => { status.textContent = error instanceof Error ? error.message : String(error); });
       }));
       if (info.kind === 'image') {
-        const image = document.createElement('img'); image.className = 'reader-image'; image.alt = info.name;
-        image.src = await (cached || computerImage(client!, target!.path, refresh));
+        expand.hidden = true;
+        const image = document.createElement('img'); image.alt = info.name;
+        const src = await (cached || computerImage(client!, target!.path, refresh));
         if (!current()) return;
         image.addEventListener('error', () => { if (current()) { status.hidden = false; status.textContent = '图片读取失败'; showControls(); } });
-        body.append(image);
+        disposeImage = mountImageViewer(dialog, body, image);
+        image.src = src;
       } else if (info.kind === 'text' || info.kind === 'markdown') {
         const encoding = document.createElement('select'); encoding.setAttribute('aria-label', '文本编码');
         for (const name of ['utf-8', 'gb18030', 'utf-16le']) encoding.add(new Option(name.toUpperCase(), name));

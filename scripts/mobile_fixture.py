@@ -168,6 +168,8 @@ def post(handler, organization, files, png):
         source = data["path"].replace("\\", "/")
         name = source.rsplit("/", 1)[-1]
         kind = "image" if name.endswith(".png") else "html" if name.endswith(".html") else "pdf" if name.endswith(".pdf") else "markdown" if name.endswith(".md") else "text"
+        if name.endswith(".xlsx"):
+            kind = "download"
         token = str(uuid.uuid4())
         grants[token] = source
         organization["previewRequests"].append({"path": source})

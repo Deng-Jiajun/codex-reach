@@ -27,6 +27,21 @@ pub struct TurnOptions {
     pub attachments: Vec<FileAttachment>,
     #[serde(default, rename = "threadRefs", skip_serializing_if = "Vec::is_empty")]
     pub thread_refs: Vec<ThreadReference>,
+    #[serde(
+        default,
+        rename = "mentionPositions",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub mention_positions: Vec<MentionPosition>,
+}
+
+// Editing metadata for the Reach queue. Targets remain in the native input lists.
+#[derive(Clone, Deserialize, Serialize)]
+pub struct MentionPosition {
+    start: usize,
+    kind: String,
+    id: String,
+    standalone: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -54,6 +69,8 @@ pub struct Message {
     pub question_replies: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub response_annotations: Vec<Value>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub steering: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_annotations: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -445,6 +462,7 @@ pub(crate) fn message(item: &Value) -> Option<Message> {
         phase: item["phase"].as_str().map(str::to_owned),
         questions,
         question_replies,
+        steering: kind == "steeringUserMessage",
         response_annotations,
         request_annotations: None,
         attachments,
@@ -765,18 +783,26 @@ pub fn pending_requests(state: &Value) -> Vec<Value> {
         .collect()
 }
 
+pub fn opening_annotations<'a>(mut items: impl Iterator<Item = &'a Value>) -> Option<Vec<Value>> {
+    let first = items.find(|item| item["type"] != "contextCompaction")?;
+    if first["type"] != "userMessage" {
+        return None;
+    }
+    // Reuse the user-message parser for both content and input. A later
+    // steering message can have its own "引用 1" and must not replace this one.
+    Some(
+        message(first)
+            .map(|m| m.response_annotations)
+            .unwrap_or_default(),
+    )
+}
+
 pub fn turn(value: &Value) -> Turn {
-    let opening = value["params"].get("input").cloned().or_else(|| {
-        value["items"]
-            .as_array()?
-            .iter()
-            .find(|item| item["type"] != "contextCompaction")?
-            .as_object()
-            .filter(|item| item.get("type").is_some_and(|kind| kind == "userMessage"))?
-            .get("content")
-            .cloned()
-    });
-    let annotations = opening.as_ref().map(|input| annotations_from_input(input));
+    let annotations = value["params"]
+        .get("input")
+        .filter(|input| input.as_array().is_some_and(|items| !items.is_empty()))
+        .map(annotations_from_input)
+        .or_else(|| opening_annotations(value["items"].as_array()?.iter()));
     let mut turn = Turn {
         id: value["turnId"]
             .as_str()
@@ -797,7 +823,7 @@ pub fn turn(value: &Value) -> Turn {
     turn
 }
 
-pub fn annotations_from_input(input: &Value) -> Vec<Value> {
+fn annotations_from_input(input: &Value) -> Vec<Value> {
     message(&json!({"id":"opening","type":"userMessage","content":input}))
         .map(|message| message.response_annotations)
         .unwrap_or_default()
@@ -927,6 +953,29 @@ mod tests {
         assert_eq!(annotations[0]["text"], "original");
         assert_eq!(annotations[0]["annotation"], "");
         assert_eq!(annotations[0]["source"]["contentOffsets"]["endOffset"], 9);
+    }
+
+    #[test]
+    fn live_and_paginated_annotations_keep_the_opening_id_and_ignore_follow_ups() {
+        let input = |id: &str| {
+            json!([{"type":"text","text":format!(
+                "# Response annotations:\nUse the exact id.\n<response-annotations>\n[{{\"id\":\"{id}\",\"text\":\"选段\"}}]\n</response-annotations>\n\n## My request:\n核查"
+            )}])
+        };
+        let items = json!([
+            {"id":"summary","type":"contextCompaction"},
+            {"id":"first","type":"userMessage","input":input("initial")},
+            {"id":"next","type":"steeringUserMessage","content":input("later")},
+            {"id":"answer","type":"agentMessage","text":":codex-annotation{index=\"1\"}"}
+        ]);
+        let opening = opening_annotations(items.as_array().unwrap().iter()).unwrap();
+        assert_eq!(opening[0]["id"], "initial");
+        let live = turn(&json!({"id":"t","params":{"input":[]},"items":items}));
+        let answer = live.messages.last().unwrap();
+        assert_eq!(answer.request_annotations.as_ref().unwrap(), &opening);
+        assert_eq!(live.messages[1].response_annotations[0]["id"], "later");
+        assert_eq!(json!(live.messages[1])["steering"], true);
+        assert!(json!(live.messages[0]).get("steering").is_none());
     }
 
     #[test]

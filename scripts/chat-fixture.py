@@ -220,13 +220,19 @@ def release_organization_messages():
         chat = organization_state["threads"][request["chatId"]]
         prompt = request["prompt"]
         annotations = []
+        answer = "ORGANIZATION_ATTACHMENTS_OK"
         if prompt.startswith("\n# Response annotations:\n"):
             annotations = json.loads(prompt.split("<response-annotations>\n", 1)[1].split("\n</response-annotations>", 1)[0])
             prompt = prompt.split("\n## My request:\n", 1)[1]
+            answer += (
+                f'。核对 :codex-annotation{{id="{annotations[0]["id"]}" index="1"}} 后，'
+                '见 :codex-file-citation{path="C:/Example/测试用例.xlsx" artifact_kind="workbook" '
+                'purpose="source" sheet="主流程测试用例" range="A434:E473"}。'
+            )
         chat["turns"].append({"id": "organization-send-" + request["requestId"], "status": "completed", "messages": [
             {"id": "organization-sent-user-" + request["requestId"], "kind": "user", "text": prompt, "phase": None, "responseAnnotations": annotations,
                 "attachments": copy.deepcopy(request.get("attachments", []))},
-            {"id": "organization-sent-assistant-" + request["requestId"], "kind": "assistant", "text": "ORGANIZATION_ATTACHMENTS_OK", "phase": "final_answer"},
+            {"id": "organization-sent-assistant-" + request["requestId"], "kind": "assistant", "text": answer, "phase": "final_answer", "requestAnnotations": annotations},
         ]})
         chat["revision"] += 1
         organization_state["receipts"][request["requestId"]]["status"] = "accepted"

@@ -1,6 +1,27 @@
 import type { HistoryPage, Turn } from './types';
 
+// A live slice can omit the opening request. Only reuse an association for
+// the same answer in the same turn. An explicit empty list is authoritative.
+function retainAnnotations(current: Turn[], incoming: Turn[]): Turn[] {
+  let previous: Map<string, Turn> | undefined;
+  return incoming.map(turn => {
+    if (!turn.messages.some(message => message.kind === 'assistant' && !message.requestAnnotations
+      && message.text.includes(':codex-annotation'))) return turn;
+    previous ??= new Map(current.map(item => [item.id, item]));
+    const known = previous.get(turn.id);
+    if (!known) return turn;
+    const sources = new Map(known.messages.map(message => [message.id, message.requestAnnotations]));
+    const messages = turn.messages.map(message => {
+      const annotations = sources.get(message.id);
+      return message.kind === 'assistant' && !message.requestAnnotations && annotations
+        ? { ...message, requestAnnotations: annotations } : message;
+    });
+    return { ...turn, messages };
+  });
+}
+
 export function mergeTail(current: Turn[], incoming: Turn[], complete: boolean): Turn[] | null {
+  if (current.length) incoming = retainAnnotations(current, incoming);
   if (complete || !current.length) return incoming;
   if (!incoming.length) return current;
   const boundary = current.findIndex(turn => turn.id === incoming[0].id);

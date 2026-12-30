@@ -215,36 +215,38 @@ public class InteractionFlowTest {
         await(webView, "document.querySelector('#delivery-note').hidden && document.querySelectorAll('.async-questions .request-answer').length===2");
         assertEquals("true", evaluate(webView, "document.querySelector('#message-input').value==='保留的普通草稿' && !document.querySelector('#messages').textContent.includes('<send_user_message_question_reply>')"));
 
-        evaluate(webView, "var input=document.querySelector('#message-input'); input.value+=' @'; input.setSelectionRange(input.value.length,input.value.length); input.dispatchEvent(new InputEvent('input',{data:'@',bubbles:true})); null");
+        evaluate(webView, "var input=document.querySelector('#message-input'); input.value='请用@ 检查'; input.setSelectionRange(3,3); input.dispatchEvent(new InputEvent('input',{data:'@',bubbles:true})); null");
         await(webView, "document.querySelector('.context-picker')?.open && document.querySelectorAll('.context-result').length===2");
         evaluate(webView, "document.querySelector('.context-picker input').value='精确协议'; document.querySelector('.context-picker input').dispatchEvent(new Event('input',{bubbles:true})); null");
         await(webView, "document.querySelectorAll('.context-result').length===1 && document.querySelector('.context-results').textContent.includes('interaction-check')");
         evaluate(webView, "document.querySelector('.context-result').click(); null");
-        await(webView, "!document.querySelector('.context-picker') && document.querySelector('#selected-skills').textContent.includes('interaction-check')");
-        setComposer(webView, "SKILL_SEND_CHECK");
+        await(webView, "!document.querySelector('.context-picker') && document.querySelector('#message-form mark')?.textContent==='@interaction-check'");
+        assertEquals("true", evaluate(webView, "document.querySelector('#message-input').selectionStart==='请用@interaction-check'.length && document.querySelector('#selected-skills').hidden"));
+        setComposer(webView, "请用@interaction-check 检查 SKILL_SEND_CHECK");
         SystemClock.sleep(800);
     }
 
     private void verifySkillPersistenceAndEdit(WebView webView) throws Exception {
-        await(webView, "document.querySelector('#chat-title').textContent==='审批与问答验证' && document.querySelector('#selected-skills').textContent.includes('interaction-check') && document.querySelectorAll('.async-questions .request-answer').length===2");
-        assertEquals("true", evaluate(webView, "document.querySelector('#message-input').value==='SKILL_SEND_CHECK'"));
+        await(webView, "document.querySelector('#chat-title').textContent==='审批与问答验证' && document.querySelector('#message-form mark')?.textContent==='@interaction-check' && document.querySelectorAll('.async-questions .request-answer').length===2");
+        assertEquals("true", evaluate(webView, "document.querySelector('#message-input').value==='请用@interaction-check 检查 SKILL_SEND_CHECK'"));
         await(webView, "document.querySelector('#send-button').dataset.action==='send' && !document.querySelector('#send-button').disabled");
         evaluate(webView, "document.querySelector('#message-form').requestSubmit(); document.querySelector('#message-form').requestSubmit(); null");
         awaitCount("messageRequests", 3);
         JSONObject send = stats().getJSONArray("messageRequests").getJSONObject(2);
-        assertEquals("SKILL_SEND_CHECK", send.getString("prompt"));
+        assertEquals("请用@interaction-check 检查 SKILL_SEND_CHECK", send.getString("prompt"));
+        assertEquals(2, send.getJSONArray("mentionPositions").getJSONObject(0).getInt("start"));
         assertEquals(1, send.getJSONArray("skills").length());
         assertEquals("interaction-check", send.getJSONArray("skills").getJSONObject(0).getString("name"));
         assertEquals("C:\\Skills\\interaction-check\\SKILL.md", send.getJSONArray("skills").getJSONObject(0).getString("path"));
         setComposer(webView, "编辑和发送期间保留的新草稿");
         control("release-message");
-        await(webView, "document.querySelector('#delivery-note').hidden && document.querySelector('#messages').textContent.includes('SKILL_PRE_EDIT_REPLY') && document.querySelector('#selected-skills').hidden");
+        await(webView, "document.querySelector('#delivery-note').hidden && document.querySelector('#messages').textContent.includes('SKILL_PRE_EDIT_REPLY') && document.querySelector('#selected-skills').hidden && !document.querySelector('#message-form mark')");
         assertEquals("true", evaluate(webView, "document.querySelector('#message-input').value==='编辑和发送期间保留的新草稿'"));
         assertEquals(3, stats().getJSONObject("postCounts").getInt("messages"));
         await(webView, "[...document.querySelectorAll('.edit-message')].filter(button=>!button.hidden&&!button.disabled).length===1");
         evaluate(webView, "[...document.querySelectorAll('.edit-message')].find(button=>!button.hidden).click(); null");
         await(webView, "document.querySelector('#edit-dialog').open");
-        assertEquals("true", evaluate(webView, "document.querySelector('#edit-prompt').value==='SKILL_SEND_CHECK'"));
+        assertEquals("true", evaluate(webView, "document.querySelector('#edit-prompt').value==='请用@interaction-check 检查 SKILL_SEND_CHECK'"));
         evaluate(webView, "document.querySelector('#edit-prompt').value='EDITED_USER_CHECK'; document.querySelector('#edit-prompt').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('[data-close-dialog=\"edit-dialog\"]').click(); null");
         evaluate(webView, "[...document.querySelectorAll('.edit-message')].find(button=>!button.hidden).click(); null");
         await(webView, "document.querySelector('#edit-dialog').open");

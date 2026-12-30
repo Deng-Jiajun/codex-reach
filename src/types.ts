@@ -3,7 +3,7 @@ import type { FileAttachment, MessageAttachment } from './files';
 
 export type QuestionReply = { questionItemId: string; question: string; answer: string };
 export type ResponseAnnotation = { id?: string; text: string; annotation: string; source?: { messageId: string; startOffset: number; endOffset: number; contentOffsets?: { startOffset: number; endOffset: number } } };
-export type Message = { id: string; kind: 'user' | 'assistant' | 'reasoning' | 'tool'; text: string; phase: string | null; questions?: { title: string; options?: string[] | null }[]; questionReplies?: QuestionReply[]; attachments?: MessageAttachment[]; responseAnnotations?: ResponseAnnotation[]; requestAnnotations?: ResponseAnnotation[] };
+export type Message = { id: string; kind: 'user' | 'assistant' | 'reasoning' | 'tool'; text: string; phase: string | null; steering?: boolean; questions?: { title: string; options?: string[] | null }[]; questionReplies?: QuestionReply[]; attachments?: MessageAttachment[]; responseAnnotations?: ResponseAnnotation[]; requestAnnotations?: ResponseAnnotation[] };
 export type Turn = { id: string; status: string; messages: Message[] };
 export type Project = { id: string; name: string; path: string };
 export type Thread = { id: string; title: string; projectId: string | null; cwd: string; status: string; updatedAt: number; pinned?: boolean; isUnread?: boolean | null; waitingForUser?: boolean; waitingForThread?: boolean; waitingTargets?: ThreadReference[] };
@@ -14,5 +14,8 @@ export type Receipt = { requestId: string; chatId: string; status: 'sending' | '
 export type Connection = { url: string; key: string; serverId: string; desktopLocale?: string | null };
 export type Skill = { name: string; path: string; description?: string; shortDescription?: string };
 export type ThreadReference = { id: string; title: string };
-export type TurnOptions = { steerTurnId?: string; expectedPermission?: string; model?: string; thinking?: string; skills?: Pick<Skill, 'name' | 'path'>[]; attachments?: FileAttachment[]; threadRefs?: ThreadReference[] };
+export type ContextTarget = { kind: 'skill'; value: Skill } | { kind: 'file'; value: FileAttachment } | { kind: 'thread'; value: ThreadReference };
+export type Mention = { start: number; target: ContextTarget };
+export type MentionPosition = { start: number; kind: ContextTarget['kind']; id: string; standalone: boolean };
+export type TurnOptions = { steerTurnId?: string; expectedPermission?: string; model?: string; thinking?: string; skills?: Pick<Skill, 'name' | 'path'>[]; attachments?: FileAttachment[]; threadRefs?: ThreadReference[]; mentionPositions?: MentionPosition[] };
 export type ModelChoice = { model: string; displayName: string; serviceTiers?: { id: string; name: string }[]; supportedReasoningEfforts: { reasoningEffort: string; description: string }[]; defaultReasoningEffort: string; isDefault: boolean };

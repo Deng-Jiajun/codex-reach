@@ -1,4 +1,4 @@
-export type ReaderReference = string | { path: string };
+export type ReaderReference = string | { path: string; sheet?: string; range?: string };
 
 export function readerPath(reference: ReaderReference, root?: string): { path: string; line?: number } {
   let path = typeof reference === 'string' ? reference : reference.path;

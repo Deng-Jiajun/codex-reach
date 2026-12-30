@@ -1,7 +1,8 @@
 import { showDialog } from './ui';
 import type { ReachClient } from './api';
 import type { ModelChoice, ResponseAnnotation, TurnOptions } from './types';
-import { openContextPicker, bindMention } from './context-picker';
+import { bindMentions } from './mention-editor';
+import { splitMentions, withMentions } from './mentions';
 import { openFilePicker, openAttachmentManager, type FileAttachment } from './files';
 import { annotationPrompt, openAnnotation, renderAnnotations } from './chat-actions';
 import { populateParameters, selectedParameters, updateThinking } from './task-options';
@@ -115,11 +116,12 @@ function openQueueEditor(client: ReachClient, item: QueueItem, cwd: string, save
   const thinking = dialog.querySelector<HTMLSelectElement>('.queue-thinking')!;
   const error = dialog.querySelector<HTMLElement>('.form-error')!;
   const save = dialog.querySelector<HTMLButtonElement>('.queue-save')!;
-  const options = structuredClone(item.options);
-  const attachments = options.attachments ??= [];
   const parsed = queuePrompt(item.prompt);
+  const { base: options, mentions } = splitMentions(parsed.text, structuredClone(item.options));
+  const attachments = options.attachments ??= [];
   let annotations = parsed.annotations;
-  input.value = parsed.text;
+  const editor = bindMentions(input, () => editable && dialog.open ? { client, scope: { chatId: item.chatId } } : null);
+  editor.set(parsed.text, mentions);
   const key = `codex-reach-queue-files:${client.connection.serverId}:${item.requestId}:${item.version}`;
   if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(options.attachments ?? []));
   let models: ModelChoice[] = client.cachedModels();
@@ -140,23 +142,8 @@ function openQueueEditor(client: ReachClient, item: QueueItem, cwd: string, save
     }
     renderAnnotations(dialog.querySelector<HTMLElement>('.queue-annotations')!, annotations,
       editable ? index => { annotations.splice(index, 1); render(); } : undefined,
-      editable ? index => { const original = annotations[index]; openAnnotation(original.text, original.source?.messageId ?? '', { startOffset: 0, endOffset: original.text.length, text: original.text }, original.annotation, replacement => { annotations[index] = { ...replacement, source: original.source }; render(); }, true); } : undefined);
+      editable ? index => { const original = annotations[index]; openAnnotation(original.text, original.source?.messageId ?? '', { startOffset: 0, endOffset: original.text.length, text: original.text }, original.annotation, replacement => { annotations[index] = { ...replacement, id: original.id ?? replacement.id, source: original.source }; render(); }, true); } : undefined);
   }
-  function context(picked: () => void = () => {}): void {
-    openContextPicker(client, { chatId: item.chatId }, selection => {
-      if (selection.kind === 'file') {
-        const files = JSON.parse(localStorage.getItem(key) ?? '[]') as FileAttachment[];
-        if (!files.some(file => file.path === selection.value.path)) files.push(selection.value);
-        localStorage.setItem(key, JSON.stringify(files));
-      } else if (selection.kind === 'skill') {
-        options.skills ??= []; if (!options.skills.some(skill => skill.path === selection.value.path)) options.skills.push(selection.value);
-      } else {
-        options.threadRefs ??= []; if (!options.threadRefs.some(thread => thread.id === selection.value.id)) options.threadRefs.push(selection.value);
-      }
-      picked(); render();
-    });
-  }
-  if (editable) bindMention(input, context);
   dialog.querySelector('.queue-files')!.addEventListener('click', () => openFilePicker(client, cwd, files => {
     const current = JSON.parse(localStorage.getItem(key) ?? '[]') as FileAttachment[];
     current.push(...files.filter(file => !current.some(existing => existing.path === file.path)));
@@ -171,7 +158,8 @@ function openQueueEditor(client: ReachClient, item: QueueItem, cwd: string, save
     try {
       delete options.model; delete options.thinking;
       await client.request(`/threads/${encodeURIComponent(item.chatId)}/queue/${encodeURIComponent(item.requestId)}`, 'POST', {
-        action: 'edit', version: item.version, prompt: annotationPrompt(input.value, annotations), options: { ...options, ...selectedParameters(model, thinking) },
+        action: 'edit', version: item.version, prompt: annotationPrompt(input.value, annotations),
+        options: withMentions({ ...options, ...selectedParameters(model, thinking) }, editor.mentions),
       });
       localStorage.removeItem(key); saved(); dialog.close();
     } catch (failure) { error.textContent = String(failure); save.disabled = false; }

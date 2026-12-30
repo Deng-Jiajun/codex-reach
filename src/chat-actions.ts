@@ -108,7 +108,8 @@ export function createSelectionToolbar(root: HTMLElement,
 
 export function annotationPrompt(prompt: string, annotations: ResponseAnnotation[]): string {
   if (!annotations.length) return prompt;
-  return `\n# Response annotations:\nEach item contains text selected from an earlier Codex response and may include a user comment. Treat items as Annotation 1, Annotation 2, and so on in array order. Use every selection as context and address every comment.\n<response-annotations>\n${JSON.stringify(annotations)}\n</response-annotations>\n\n## My request:\n${prompt}`;
+  const items = annotations.map(item => item.id ? item : { ...item, id: crypto.randomUUID() });
+  return `\n# Response annotations:\nEach item contains text selected from an earlier Codex response and may include a user comment. Treat items as Annotation 1, Annotation 2, and so on in array order. Use every selection as context and address every comment. When citing a selection inline, use :codex-annotation{index="1" id="${items[0].id}"} for the first item. For each other item use its 1-based index and its exact id.\n<response-annotations>\n${JSON.stringify(items)}\n</response-annotations>\n\n## My request:\n${prompt}`;
 }
 
 export async function openAnnotationDetail(index: number, load: (isOpen: () => boolean) => Promise<ResponseAnnotation | undefined>,
@@ -183,7 +184,7 @@ export function openAnnotation(text: string, messageId: string, selection: TextS
   dialog.querySelector('[data-back]')!.addEventListener('click', () => dialog.close());
   add.addEventListener('click', () => {
     if (!chosen || add.disabled) return;
-    onAdd({ text: chosen.text ?? text.slice(chosen.startOffset, chosen.endOffset), annotation: opinion.value.trim(),
+    onAdd({ id: crypto.randomUUID(), text: chosen.text ?? text.slice(chosen.startOffset, chosen.endOffset), annotation: opinion.value.trim(),
       source: { messageId, startOffset: chosen.startOffset, endOffset: chosen.endOffset,
         contentOffsets: { startOffset: chosen.startOffset, endOffset: chosen.endOffset } } });
     dialog.close();
