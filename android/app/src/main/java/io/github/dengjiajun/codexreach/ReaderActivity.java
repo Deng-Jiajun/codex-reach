@@ -27,12 +27,16 @@ import android.widget.TextView;
 import android.widget.PopupMenu;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.OutputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class ReaderActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService saver = Executors.newSingleThreadExecutor();
+    private ResumableDownload saving;
+    private TextView saveStatus;
+    private Button retrySave;
+    private Uri saveTarget;
     private String url;
     private String name;
     private LinearLayout root;
@@ -99,7 +103,8 @@ public class ReaderActivity extends Activity {
         more.setOnClickListener(view -> {
             PopupMenu menu = new PopupMenu(this, more);
             menu.getMenu().add("重新读取").setOnMenuItemClickListener(item -> { if (web != null) web.reload(); else loadPdf(); return true; });
-            if (getIntent().getBooleanExtra("savable", false)) menu.getMenu().add("保存到手机").setOnMenuItemClickListener(item -> { save(); return true; });
+            if (getIntent().getBooleanExtra("savable", false)) menu.getMenu().add("保存到手机").setEnabled(saving == null)
+                .setOnMenuItemClickListener(item -> { save(); return true; });
             else menu.getMenu().add("在浏览器打开").setOnMenuItemClickListener(item -> { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(web == null ? url : web.getUrl()))); return true; });
             menu.show();
         });
@@ -120,6 +125,20 @@ public class ReaderActivity extends Activity {
         status = new TextView(this);
         status.setPadding(dp(12), dp(4), dp(12), dp(4));
         root.addView(status);
+        LinearLayout savingRow = new LinearLayout(this);
+        savingRow.setGravity(Gravity.CENTER_VERTICAL);
+        saveStatus = new TextView(this);
+        saveStatus.setPadding(dp(12), dp(4), dp(12), dp(4));
+        saveStatus.setVisibility(View.GONE);
+        retrySave = button("重新下载", () -> {
+            retrySave.setVisibility(View.GONE);
+            if (saving != null) saving.retry();
+            else startSave();
+        });
+        retrySave.setVisibility(View.GONE);
+        savingRow.addView(saveStatus, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        savingRow.addView(retrySave);
+        root.addView(savingRow);
         if ("pdf".equals(getIntent().getStringExtra("kind"))) openPdf();
         else openWeb();
         setContentView(root);
@@ -269,20 +288,41 @@ public class ReaderActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != 1 || resultCode != RESULT_OK || data == null) return;
-        Uri target = data.getData();
-        status.setVisibility(View.VISIBLE);
-        status.setText("正在保存…");
-        worker.execute(() -> {
-            try (OutputStream output = getContentResolver().openOutputStream(target, "wt")) {
-                if (output == null) throw new Exception("无法写入文件");
-                ReaderPlugin.download(url, output);
-                runOnUiThread(() -> status.setText("已保存到所选位置"));
-            } catch (Exception error) { runOnUiThread(() -> status.setText("保存失败，" + error.getMessage())); }
+        saveTarget = data.getData();
+        startSave();
+    }
+
+    private void startSave() {
+        saveStatus.setVisibility(View.VISIBLE);
+        saveStatus.setText("正在核对文件…");
+        retrySave.setVisibility(View.GONE);
+        ResumableDownload download = new ResumableDownload((received, total, waiting) -> runOnUiThread(() -> {
+            if (closed) return;
+            String percent = total > 0 ? received * 100 / total + "%" : "";
+            saveStatus.setText(waiting ? "网络恢复后自动续传 " + percent
+                : received == total ? "正在校验并保存…" : "正在下载 " + percent);
+            retrySave.setVisibility(waiting ? View.VISIBLE : View.GONE);
+        }));
+        saving = download;
+        saver.execute(() -> {
+            try {
+                ReaderPlugin.saveDocument(this, download, url, saveTarget);
+                runOnUiThread(() -> finishSave(null));
+            } catch (Exception error) { runOnUiThread(() -> finishSave(error)); }
         });
+    }
+
+    private void finishSave(Exception error) {
+        saving = null;
+        if (closed) return;
+        saveStatus.setText(error == null ? "已保存到所选位置" : "保存失败，" + error.getMessage());
+        retrySave.setVisibility(error == null ? View.GONE : View.VISIBLE);
     }
 
     @Override protected void onDestroy() {
         closed = true;
+        if (saving != null) saving.pause();
+        saver.shutdown();
         if (backRegistered) getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(webBack);
         if (web != null) web.destroy();
         if (bitmap != null) bitmap.recycle();

@@ -26,18 +26,30 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
         elif self.path in (f"/api/{future}/android.apk", f"/api/{version}/android.apk"):
             body = apk
-            self.send_response(200)
+            if "Range" in self.headers:
+                offset = len(apk) // 2
+                if (self.path != f"/api/{future}/android.apk" or self.headers["Range"] != f"bytes={offset}-"
+                        or self.headers.get("Accept-Encoding") != "identity"):
+                    self.send_error(416)
+                    return
+                body = apk[offset:]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {offset}-{len(apk) - 1}/{len(apk)}")
+            else:
+                self.send_response(200)
             self.send_header("Content-Type", "application/vnd.android.package-archive")
         else:
             self.send_error(404)
             return
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if self.path == f"/api/{future}/android.apk":
-            # Keep the progress view observable before rejecting the wrong APK.
+        if self.path == f"/api/{future}/android.apk" and "Range" not in self.headers:
+            # Leave enough time to observe progress, then drop the connection mid-APK.
             self.wfile.write(body[:len(body) // 2])
+            self.wfile.flush()
             time.sleep(2)
-            body = body[len(body) // 2:]
+            self.close_connection = True
+            return
         self.wfile.write(body)
 
 

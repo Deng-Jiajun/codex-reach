@@ -18,20 +18,14 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.math.BigInteger;
-import java.net.HttpURLConnection;
 import java.net.URL;
-import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
-import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.function.LongConsumer;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "ReachUpdates")
@@ -39,6 +33,7 @@ public class UpdatesPlugin extends Plugin {
     private static final String APK_TYPE = "application/vnd.android.package-archive";
     private record SavedApk(Uri uri, String sha256) {}
     private SavedApk savedApk;
+    private volatile ResumableDownload current;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final PackageManager.PackageInfoFlags SIGNING =
         PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES);
@@ -52,10 +47,10 @@ public class UpdatesPlugin extends Plugin {
             try {
                 Context context = getContext();
                 PackageInfo installed = context.getPackageManager().getPackageInfo(context.getPackageName(), SIGNING);
-                downloadApk(context, installed, call.getData(), received ->
-                    notifyListeners("progress", new JSObject().put("received", received)));
+                downloadApk(context, installed, call.getData(), (received, total, waiting) ->
+                    notifyListeners("progress", new JSObject().put("received", received).put("waiting", waiting)));
                 call.resolve();
-            } catch (UpdateError error) {
+            } catch (UpdateError | ResumableDownload.Failure error) {
                 call.reject(error.getMessage());
             } catch (Exception error) {
                 call.reject("下载未完成，请检查电脑连接和手机剩余空间。");
@@ -63,7 +58,19 @@ public class UpdatesPlugin extends Plugin {
         });
     }
 
-    Uri downloadApk(Context context, PackageInfo installed, JSONObject target, LongConsumer progress) throws Exception {
+    @PluginMethod public void retry(PluginCall call) {
+        ResumableDownload download = current;
+        if (download != null) download.retry();
+        call.resolve();
+    }
+
+    @PluginMethod public void pause(PluginCall call) {
+        ResumableDownload download = current;
+        if (download != null) download.pause();
+        call.resolve();
+    }
+
+    Uri downloadApk(Context context, PackageInfo installed, JSONObject target, ResumableDownload.Progress progress) throws Exception {
         String version = target.getString("version");
         long versionCode = target.getLong("versionCode");
         long size = target.getLong("bytes");
@@ -73,62 +80,25 @@ public class UpdatesPlugin extends Plugin {
             throw new UpdateError("更新信息无效，请重新连接电脑。");
         }
         URL url = new URL(origin, "/api/" + version + "/android.apk");
-        File temporary = File.createTempFile("reach-update-", ".apk", context.getCacheDir());
-        try {
-            String expected = target.getString("sha256");
-            fetch(url, target.getString("key"), size, expected, temporary, progress);
+        String expected = target.getString("sha256");
+        try (ResumableDownload download = new ResumableDownload(progress)) {
+            current = download;
+            File temporary = download.apk(context.getCacheDir(), url, target.getString("key"), size, expected);
             PackageInfo candidate = context.getPackageManager().getPackageArchiveInfo(temporary.getPath(), SIGNING);
             if (candidate == null || !installed.packageName.equals(candidate.packageName)
                 || !version.equals(candidate.versionName) || versionCode != candidate.getLongVersionCode()
                 || candidate.signingInfo == null || installed.signingInfo == null
                 || !Arrays.equals(installed.signingInfo.getApkContentsSigners(), candidate.signingInfo.getApkContentsSigners())) {
+                temporary.delete();
                 throw new UpdateError("安装包版本或签名不匹配，未保存。请检查电脑端安装包。");
             }
             Uri uri = save(context.getContentResolver(), temporary, "Codex-Reach-" + version + ".apk");
+            temporary.delete();
             savedApk = new SavedApk(uri, expected);
             return uri;
         } finally {
-            temporary.delete();
+            current = null;
         }
-    }
-
-    private static void fetch(URL url, String key, long size, String expected, File file, LongConsumer progress) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-        connection.setInstanceFollowRedirects(false);
-        connection.setConnectTimeout(8000);
-        connection.setReadTimeout(25000);
-        connection.setRequestProperty("Authorization", "Bearer " + key);
-        connection.setRequestProperty("Accept-Encoding", "identity");
-        try {
-            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                throw new UpdateError("无法获取配套安装包，请重新连接电脑。");
-            }
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            long received = 0;
-            long lastPercent = -1;
-            try (InputStream input = connection.getInputStream(); OutputStream output = new FileOutputStream(file)) {
-                byte[] buffer = new byte[65536];
-                int count;
-                while ((count = input.read(buffer)) != -1) {
-                    received += count;
-                    if (received > size) throw new UpdateError("安装包大小不匹配，未保存。");
-                    output.write(buffer, 0, count);
-                    digest.update(buffer, 0, count);
-                    long percent = received * 100 / size;
-                    if (percent != lastPercent) {
-                        progress.accept(received);
-                        lastPercent = percent;
-                    }
-                }
-            }
-            if (received != size || !expected.equals(hex(digest))) throw new UpdateError("安装包校验失败，未保存。");
-        } finally {
-            connection.disconnect();
-        }
-    }
-
-    private static String hex(MessageDigest digest) {
-        return String.format(Locale.ROOT, "%064x", new BigInteger(1, digest.digest()));
     }
 
     private static Uri save(ContentResolver resolver, File file, String name) throws IOException {
@@ -156,12 +126,7 @@ public class UpdatesPlugin extends Plugin {
     // The public Downloads entry can be changed or deleted between download and user confirmation.
     private boolean matchesDownload(SavedApk apk) {
         try (InputStream input = getContext().getContentResolver().openInputStream(apk.uri())) {
-            if (input == null) return false;
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] buffer = new byte[65536];
-            int count;
-            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
-            return apk.sha256().equals(hex(digest));
+            return input != null && apk.sha256().equals(ResumableDownload.sha256(input));
         } catch (IOException | SecurityException | NoSuchAlgorithmException error) {
             return false;
         }
@@ -192,5 +157,7 @@ public class UpdatesPlugin extends Plugin {
         if (call != null) call.resolve();
     }
 
-    @Override protected void handleOnDestroy() { worker.shutdown(); }
+    @Override protected void handleOnDestroy() {
+        worker.shutdownNow();
+    }
 }

@@ -1,6 +1,6 @@
 # Codex Reach
 
-手机通过 Tailscale 连接 Windows 电脑上的 Codex，查看同一批项目与对话，任务继续在电脑上执行。本版为 `0.6.20-preview`（Android `versionCode 30`），支持 Android 13 及以上。[版本记录](CHANGELOG.md)
+手机通过 Tailscale 连接 Windows 电脑上的 Codex，查看同一批项目与对话，任务继续在电脑上执行。本版为 `0.6.21-preview`（Android `versionCode 31`），支持 Android 13 及以上。[版本记录](CHANGELOG.md)
 
 ## 安装与连接
 
@@ -47,6 +47,12 @@ tailscale ip -4
 - 下载的是当前连接的电脑所带的配套版本。若电脑端较旧，先更新电脑服务。如果提示手动安装，请检查电脑端 `app` 目录里是否保留了同版 APK。
 
 验证包的 applicationId 为 `io.github.dengjiajun.codexreach.verification`。从 `0.2.2` 起，CI 使用固定 PKCS12 签名，后续版本可以覆盖安装并保留应用数据。`0.2.1` 及以前使用临时签名，首次切换需要卸载旧包，卸载会清除手机端缓存和草稿。
+
+### 下载中断后继续
+
+从 `0.6.21-preview` 起，手机下载配套 APK 或将电脑文件「保存到手机」时，网络恢复后会自动继续。也可以点「重新下载」立即重试。首次从 `0.6.20-preview` 或更早版本升级时，下载仍由旧版手机端执行。
+
+保存电脑文件时请保持阅读面板打开。关闭面板或应用退出后，重新打开文件并选择「保存到手机」，只要文件内容没变、断点仍在缓存中，就能接着下载。文件变更或缓存被清理后会从头下载。
 
 ### 本机后台启动
 

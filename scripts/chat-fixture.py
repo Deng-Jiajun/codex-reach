@@ -321,6 +321,12 @@ class Handler(BaseHTTPRequestHandler):
         self.path = "/api/" + self.path[len(prefix):]
         return True
 
+    def do_HEAD(self):
+        if self.path.startswith("/reader/"):
+            self.do_GET()
+        else:
+            self.send_error(404)
+
     def do_GET(self):
         if not self.select_api_version():
             return

@@ -4,7 +4,7 @@ import { Capacitor } from '@capacitor/core';
 import { renderMarkdown, copyText, sourceText, sourceRange, rangeOffsets } from './message-content';
 import { streamingAnswer } from './markdown';
 import { ReachClient, ReachError } from './api';
-import { clearVersionPanel, showVersionPanel } from './version-panel';
+import { clearVersionPanel, pauseUpdate, showVersionPanel } from './version-panel';
 import { ChatCache } from './cache';
 import { mergeHistory, mergeTail, prependHistory } from './sync';
 import { groupMessages, groupProcessMessages, type MessageGroup, type ProcessGroup } from './transcript';
@@ -2328,6 +2328,7 @@ async function submitEdit(): Promise<void> {
 element('connection-form').addEventListener('submit', event => { event.preventDefault(); void connect(); });
 element('connection-form').addEventListener('input', () => {
   ++connectionAttempt;
+  pauseUpdate();
   connectButton.disabled = false;
   connectButton.textContent = '连接';
   clearConnectionFeedback();

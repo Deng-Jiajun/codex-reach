@@ -1,6 +1,7 @@
 package io.github.dengjiajun.codexreach;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import androidx.activity.result.ActivityResult;
@@ -11,11 +12,13 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.GZIPInputStream;
@@ -23,6 +26,7 @@ import java.util.zip.GZIPInputStream;
 @CapacitorPlugin(name = "ReachReader")
 public class ReaderPlugin extends Plugin {
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
+    private final ConcurrentHashMap<String, ResumableDownload> saves = new ConcurrentHashMap<>();
 
     @Override public void load() {
         File directory = new File(getContext().getCacheDir(), "reader-images");
@@ -95,12 +99,54 @@ public class ReaderPlugin extends Plugin {
         startActivityForResult(call, intent, "saveSelected");
     }
 
+    @PluginMethod public void retry(PluginCall call) {
+        ResumableDownload download = saves.get(call.getString("id", ""));
+        if (download != null) download.retry();
+        call.resolve();
+    }
+
+    @PluginMethod public void pause(PluginCall call) {
+        ResumableDownload download = saves.get(call.getString("id", ""));
+        if (download != null) download.pause();
+        call.resolve();
+    }
+
+    // A document provider need not support seeking. Only open the chosen destination
+    // for writing once the entire original has been verified in our private cache.
+    static void saveDocument(Context context, ResumableDownload download, String url, Uri target) throws Exception {
+        try (download) {
+            File file = download.document(context.getCacheDir(), url);
+            try (InputStream input = new FileInputStream(file);
+                 OutputStream output = context.getContentResolver().openOutputStream(target, "wt")) {
+                if (output == null) throw new Exception("无法写入所选文件");
+                input.transferTo(output);
+            }
+            file.delete();
+        }
+    }
+
     @ActivityCallback private void saveSelected(PluginCall call, ActivityResult result) {
         if (call == null) return;
         if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
             call.resolve(new JSObject().put("saved", false)); return;
         }
         Uri target = result.getData().getData();
+        String id = call.getString("downloadId");
+        if (id != null) {
+            ResumableDownload download = new ResumableDownload((received, total, waiting) ->
+                notifyListeners("saveProgress", new JSObject().put("id", id).put("received", received)
+                    .put("total", total).put("waiting", waiting)));
+            saves.put(id, download);
+            worker.execute(() -> {
+                try {
+                    saveDocument(getContext(), download, call.getString("url", ""), target);
+                    call.resolve(new JSObject().put("saved", true));
+                } catch (Exception error) { call.reject(error.getMessage()); }
+                finally { saves.remove(id); }
+            });
+            return;
+        }
+        // Inline and external images do not use a Reach reader grant.
         worker.execute(() -> {
             try (OutputStream output = getContext().getContentResolver().openOutputStream(target, "wt")) {
                 if (output == null) throw new Exception("无法写入所选文件");
@@ -110,5 +156,8 @@ public class ReaderPlugin extends Plugin {
         });
     }
 
-    @Override protected void handleOnDestroy() { worker.shutdown(); }
+    @Override protected void handleOnDestroy() {
+        for (ResumableDownload download : saves.values()) download.pause();
+        worker.shutdown();
+    }
 }

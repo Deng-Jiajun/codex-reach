@@ -1,7 +1,7 @@
 {
   "name": "codex-reach",
-  "version": "0.6.20-preview",
-  "androidVersionCode": 30,
+  "version": "0.6.21-preview",
+  "androidVersionCode": 31,
   "private": true,
   "type": "module",
   "scripts": {

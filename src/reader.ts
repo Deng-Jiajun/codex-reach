@@ -1,14 +1,18 @@
 import { showDialog, setIcon } from './ui';
-import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
+import { Capacitor, CapacitorHttp, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { renderMarkdown } from './message-content';
 import type { ReachClient } from './api';
 import { readerPath, type ReaderReference } from './reader-path';
 import { mountImageViewer } from './image-viewer';
 
+type SaveProgress = { id: string; received: number; total: number; waiting: boolean };
 const nativeReader = registerPlugin<{
   open(options: { url: string; name: string; kind: string; savable: boolean }): Promise<void>;
   image(options: { url: string }): Promise<{ path: string }>;
-  save(options: { url: string; name: string }): Promise<{ saved: boolean }>;
+  save(options: { url: string; name: string; downloadId?: string }): Promise<{ saved: boolean }>;
+  addListener(name: 'saveProgress', callback: (event: SaveProgress) => void): Promise<PluginListenerHandle>;
+  retry(options: { id: string }): Promise<void>;
+  pause(options: { id: string }): Promise<void>;
 }>('ReachReader');
 type DocumentInfo = { name: string; size: number; kind: string; prefix: string; relative: string };
 const imageCache = new WeakMap<ReachClient, Map<string, Promise<string>>>();
@@ -121,7 +125,9 @@ export async function openReader(reference: ReaderReference, client: ReachClient
     more.setAttribute('aria-expanded', String(visible));
   }
   const navigation = document.createElement('div'); navigation.className = 'reader-navigation'; navigation.hidden = true;
-  dialog.append(header, controls, status, body, navigation);
+  const saveStatus = document.createElement('p');
+  saveStatus.className = 'field-note'; saveStatus.hidden = true; saveStatus.setAttribute('role', 'status');
+  dialog.append(header, controls, status, saveStatus, body, navigation);
   if (typeof reference !== 'string' && (reference.sheet || reference.range)) {
     const location = document.createElement('p');
     location.className = 'reader-location';
@@ -129,7 +135,58 @@ export async function openReader(reference: ReaderReference, client: ReachClient
     header.after(location);
   }
   const focused = document.activeElement;
-  dialog.addEventListener('close', () => { dialog.remove(); if (focused instanceof HTMLElement) focused.focus({ preventScroll: true }); }, { once: true });
+  // Refreshing the preview replaces its controls, but the same save is still in flight.
+  let saving: string | undefined;
+  let saveSource: { url: string; name: string };
+  const save = button('保存到手机', async () => {
+    save.disabled = true;
+    saveStatus.hidden = false;
+    if (saving) {
+      saveStatus.textContent = '正在重连…';
+      await nativeReader.retry({ id: saving });
+      return;
+    }
+    let listener: PluginListenerHandle | undefined;
+    saveStatus.textContent = '请选择保存位置…';
+    try {
+      const { name, url: known } = saveSource;
+      const url = known || (await documentInfo(client!, target!.path, root)).url;
+      if (!dialog.open) return;
+      if (Capacitor.getPlatform() !== 'android') {
+        const link = document.createElement('a'); link.href = `${url}?download=1`; link.download = name; link.click();
+        saveStatus.hidden = true;
+        return;
+      }
+      const id = crypto.randomUUID();
+      listener = await nativeReader.addListener('saveProgress', event => {
+        if (event.id !== saving || !dialog.open) return;
+        const percent = event.total ? ` ${Math.floor(event.received * 100 / event.total)}%` : '';
+        saveStatus.textContent = event.waiting ? `网络恢复后自动续传${percent}`
+          : event.received === event.total ? '正在校验并保存…' : `正在下载${percent}`;
+        save.disabled = !event.waiting;
+        save.textContent = event.waiting ? '重新下载' : '保存到手机';
+        if (event.waiting) showControls();
+      });
+      if (!dialog.open) return;
+      saving = id;
+      const result = await nativeReader.save({ url, name, downloadId: id });
+      saveStatus.textContent = result.saved ? '已保存到所选位置' : '已取消保存';
+      save.textContent = '保存到手机';
+    } catch (error) {
+      saveStatus.textContent = error instanceof Error ? error.message : String(error);
+      save.textContent = '重新下载';
+      showControls();
+    } finally {
+      saving = undefined;
+      save.disabled = false;
+      await listener?.remove();
+    }
+  });
+  dialog.addEventListener('close', () => {
+    if (saving) void nativeReader.pause({ id: saving });
+    dialog.remove();
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+  }, { once: true });
   document.body.append(dialog);
   showDialog(dialog);
 
@@ -167,19 +224,10 @@ export async function openReader(reference: ReaderReference, client: ReachClient
           catch { status.textContent = '复制失败，可长按路径复制'; }
         }));
       }
-      if (!web) controls.append(button('保存到手机', () => {
-        status.hidden = false; status.textContent = '请选择保存位置…';
-        void (async () => {
-          const url = info.url || (await documentInfo(client!, target!.path, root)).url;
-          if (Capacitor.getPlatform() === 'android') {
-            const result = await nativeReader.save({ url, name: info.name });
-            status.textContent = result.saved ? '已保存到所选位置' : '已取消保存';
-          } else {
-            const link = document.createElement('a'); link.href = `${url}?download=1`; link.download = info.name; link.click();
-            status.hidden = true;
-          }
-        })().catch(error => { status.textContent = error instanceof Error ? error.message : String(error); });
-      }));
+      if (!web) {
+        saveSource = info;
+        controls.append(save);
+      }
       if (info.kind === 'image') {
         expand.hidden = true;
         const image = document.createElement('img'); image.alt = info.name;
@@ -284,6 +332,7 @@ export async function openReader(reference: ReaderReference, client: ReachClient
       status.hidden = false; showControls();
       status.textContent = error instanceof Error ? error.message : String(error);
       controls.append(button('重试', () => void load(true)));
+      if (saving) controls.append(save);
     }
   }
   await load();

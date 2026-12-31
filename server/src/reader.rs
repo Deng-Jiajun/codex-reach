@@ -2,15 +2,16 @@ use crate::files;
 use anyhow::{Context, Result, ensure};
 use axum::{
     extract::Request,
-    http::{HeaderValue, header},
+    http::{HeaderValue, Method, header},
     response::{IntoResponse, Response},
 };
 use flate2::{Compression, write::GzEncoder};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::{Component, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -130,6 +131,21 @@ pub async fn serve(path: PathBuf, request: Request) -> Result<Response> {
         .uri()
         .query()
         .is_some_and(|query| query.split('&').any(|part| part == "download=1"));
+    // Hash only for an explicit save. Reader grants change on every open, and
+    // neither a filename nor its length identifies the bytes in a partial file.
+    if download && request.method() == Method::HEAD {
+        let (size, sha256) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut digest = Sha256::new();
+            let size = io::copy(&mut File::open(path)?, &mut digest)?;
+            Ok((size, format!("{:x}", digest.finalize())))
+        })
+        .await??;
+        return Ok(Response::builder()
+            .header(header::CONTENT_LENGTH, size)
+            .header(header::CACHE_CONTROL, "private, no-store")
+            .header("x-reach-sha256", sha256)
+            .body(axum::body::Body::empty())?);
+    }
     let filename = path
         .file_name()
         .unwrap_or_default()

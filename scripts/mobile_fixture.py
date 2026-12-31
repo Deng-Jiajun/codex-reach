@@ -50,9 +50,17 @@ def binary(handler, body, content_type):
     handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Access-Control-Allow-Origin", "*")
+    if handler.command == "HEAD":
+        handler.send_header("X-Reach-Sha256", hashlib.sha256(body).hexdigest())
+        handler.end_headers()
+        return
     if content_range:
         handler.send_header("Content-Range", content_range)
     handler.end_headers()
+    if handler.path == "/reader/fixture/resume.bin?download=1" and status == 200:
+        handler.wfile.write(body[:73123])
+        handler.close_connection = True
+        return
     handler.wfile.write(body)
 
 
@@ -71,7 +79,9 @@ def get(handler, url, organization, files, png):
         parts = path.split("/", 3)
         name = unquote(parts[-1])
         source = grants.get(parts[2], "")
-        if name.endswith(".css"):
+        if name == "resume.bin":
+            binary(handler, bytes(range(256)) * 1024, "application/octet-stream")
+        elif name.endswith(".css"):
             binary(handler, b"body{background:rgb(231,240,227)}", "text/css")
         elif name.endswith(".html"):
             binary(handler, b'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="style.css"></head><body><h1>READER_HTML</h1><img src="image.png"><button onclick="document.querySelector(\'#result\').textContent=\'READER_SCRIPT_OK\'">Run</button><p id="result"></p><p><a id="next-page" href="next.html">Next page</a></p><script>window.bridgePresent=!!window.Capacitor</script></body></html>', "text/html; charset=utf-8")

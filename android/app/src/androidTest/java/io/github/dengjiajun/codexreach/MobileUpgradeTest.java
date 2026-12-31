@@ -9,6 +9,7 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
@@ -29,6 +30,7 @@ import java.io.FileOutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -128,6 +130,26 @@ public class MobileUpgradeTest {
         ByteArrayOutputStream saved = new ByteArrayOutputStream();
         ReaderPlugin.download("http://10.0.2.2:4320/reader/fixture/image.png", saved);
         assertArrayEquals(android.util.Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQS9nyHwAEEAI26XT+MQAAAABJRU5ErkJggg==", android.util.Base64.DEFAULT), saved.toByteArray());
+        verifyResumedSave();
+    }
+
+    private void verifyResumedSave() throws Exception {
+        File target = File.createTempFile("resume-test-", ".bin", context.getCacheDir());
+        byte[] expected = new byte[256 * 1024];
+        for (int i = 0; i < expected.length; i++) expected[i] = (byte) i;
+        AtomicReference<Long> interruptedAt = new AtomicReference<>();
+        ResumableDownload download = new ResumableDownload((received, total, waiting) -> {
+            assertEquals(expected.length, total);
+            if (waiting) {
+                assertTrue(interruptedAt.compareAndSet(null, received));
+                assertEquals(0L, target.length());
+            }
+        });
+        try {
+            ReaderPlugin.saveDocument(context, download, "http://10.0.2.2:4320/reader/fixture/resume.bin", Uri.fromFile(target));
+            assertEquals(Long.valueOf(73123L), interruptedAt.get());
+            assertArrayEquals(expected, Files.readAllBytes(target.toPath()));
+        } finally { target.delete(); }
     }
 
     private void verifyVisualization(WebView web) throws Exception {

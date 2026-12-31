@@ -75,6 +75,10 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
+      - name: Check resumable downloads against an interrupted HTTP server
+        run: |
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/download-tests" android/app/src/main/java/io/github/dengjiajun/codexreach/ResumableDownload.java scripts/DownloadResumeTest.java
+          java -cp "$RUNNER_TEMP/download-tests" io.github.dengjiajun.codexreach.DownloadResumeTest
       - name: Build web assets and synchronize Android
         run: |
           npm ci --no-fund

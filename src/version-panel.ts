@@ -4,11 +4,13 @@ import type { ReachError } from './api';
 import type { Connection } from './types';
 
 type Download = { url: string; key: string; version: string; versionCode: number; bytes: number; sha256: string };
-type Transfer = { sha256: string; received: number; state: 'downloading' | 'saved' | 'opening' | 'failed'; error?: string };
+type Transfer = { sha256: string; received: number; state: 'downloading' | 'waiting' | 'saved' | 'opening' | 'failed'; error?: string };
 const updates = registerPlugin<{
   download(options: Download): Promise<void>;
+  retry(): Promise<void>;
+  pause(): Promise<void>;
   install(options: { sha256: string }): Promise<void>;
-  addListener(name: 'progress', callback: (event: { received: number }) => void): Promise<PluginListenerHandle>;
+  addListener(name: 'progress', callback: (event: { received: number; waiting: boolean }) => void): Promise<PluginListenerHandle>;
 }>('ReachUpdates');
 
 const panel = document.getElementById('version-panel')!;
@@ -27,6 +29,10 @@ let transfer: Transfer | undefined;
 export function clearVersionPanel(): void {
   offer = undefined;
   panel.hidden = true;
+}
+
+export function pauseUpdate(): void {
+  if (transfer?.state === 'downloading' || transfer?.state === 'waiting') void updates.pause();
 }
 
 export function showVersionPanel(error: ReachError, connection: Connection): void {
@@ -60,10 +66,11 @@ const mb = (value: number) => (value / 1024 / 1024).toFixed(1);
 function renderDownload(): void {
   if (!offer) return;
   const job = transfer?.sha256 === offer.sha256 ? transfer : undefined;
-  const running = job?.state === 'downloading';
+  const waiting = job?.state === 'waiting';
+  const running = job?.state === 'downloading' || waiting;
   const opening = job?.state === 'opening';
   const saved = job?.state === 'saved' || opening;
-  title.textContent = saved ? '下载完成' : running
+  title.textContent = saved ? '下载完成' : waiting ? '网络恢复后自动续传' : running
     ? (job.received === offer.bytes ? '正在校验 APK' : '正在下载 APK') : '更新手机端 Reach';
   description.textContent = saved ? `Codex-Reach-${offer.version}.apk` : `${manifest.version} → ${offer.version}`;
   size.textContent = running ? '' : `${mb(offer.bytes)} MB`;
@@ -77,13 +84,19 @@ function renderDownload(): void {
   result.hidden = !job?.error;
   result.toggleAttribute('data-error', Boolean(job?.error));
   result.textContent = job?.error ?? '';
-  button.hidden = running;
-  button.disabled = transfer?.state === 'downloading' || transfer?.state === 'opening';
-  button.textContent = opening ? '正在打开安装界面…' : saved ? '安装更新' : job?.state === 'failed' ? '重新下载' : '下载 APK';
+  button.hidden = job?.state === 'downloading';
+  button.disabled = !waiting && (transfer?.state === 'downloading' || transfer?.state === 'waiting' || transfer?.state === 'opening');
+  button.textContent = opening ? '正在打开安装界面…' : saved ? '安装更新' : waiting || job?.state === 'failed' ? '重新下载' : '下载 APK';
 }
 
 button.addEventListener('click', async () => {
   if (!offer || button.disabled) return;
+  if (transfer?.sha256 === offer.sha256 && transfer.state === 'waiting') {
+    transfer.state = 'downloading';
+    renderDownload();
+    await updates.retry();
+    return;
+  }
   if (transfer?.sha256 === offer.sha256 && transfer.state === 'saved') {
     const job = transfer;
     job.state = 'opening';
@@ -105,8 +118,9 @@ button.addEventListener('click', async () => {
   renderDownload();
   let listener: PluginListenerHandle | undefined;
   try {
-    listener = await updates.addListener('progress', ({ received }) => {
+    listener = await updates.addListener('progress', ({ received, waiting }) => {
       job.received = received;
+      job.state = waiting ? 'waiting' : 'downloading';
       renderDownload();
     });
     await updates.download(target);

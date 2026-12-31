@@ -50,7 +50,13 @@ public class UpdateFlowTest {
             await(web, "!document.querySelector('#version-panel').hidden && !document.querySelector('#apk-button').hidden");
             assertEquals("true", evaluate(web, "document.querySelector('#server-details').hidden && document.querySelector('#notice').hidden"
                 + " && !document.body.innerText.includes('VERSION_MISMATCH') && document.querySelector('#apk-button').textContent==='下载 APK'"));
-            evaluate(web, "document.querySelector('#apk-button').click();document.querySelector('#apk-button').click();null");
+            evaluate(web, "(() => { const button=document.querySelector('#apk-button');"
+                + "const watch=new MutationObserver(()=>{"
+                + "if(button.hidden || button.disabled || !document.querySelector('#version-title').textContent.includes('自动续传'))return;"
+                + "watch.disconnect();window.retryProgress=document.querySelector('#apk-bar').position;"
+                + "button.click();button.click();});"
+                + "watch.observe(document.querySelector('#version-panel'),{childList:true,subtree:true});"
+                + "button.click();button.click();})();null");
             // The fixture pauses halfway. Wait for visible progress and a painted frame, not the first few bytes.
             await(web, "!document.querySelector('#apk-progress').hidden && document.querySelector('#apk-bar').position>=0.4"
                 + " && document.querySelector('#apk-bar').position<1 && document.querySelector('#apk-percent').textContent.includes('%')"
@@ -61,6 +67,7 @@ public class UpdateFlowTest {
             screenshot(context, "update");
             await(web, "document.querySelector('#apk-result').textContent.includes('版本或签名不匹配')"
                 + " && document.querySelector('#apk-button').textContent==='重新下载'");
+            assertEquals("true", evaluate(web, "window.retryProgress>=0.49 && window.retryProgress<=0.5"));
             assertEquals("true", evaluate(web, "!localStorage.getItem('codex-reach-connection')"));
             if ("true".equals(InstrumentationRegistry.getArguments().getString("previous"))) {
                 AtomicReference<UpdatesPlugin> plugin = new AtomicReference<>();
@@ -84,7 +91,11 @@ public class UpdateFlowTest {
             .put("version", current.versionName).put("versionCode", current.getLongVersionCode())
             .put("bytes", apk.length()).put("sha256", expected);
         ArrayList<Long> progress = new ArrayList<>();
-        Uri uri = plugin.downloadApk(context, installed, target, progress::add);
+        Uri uri = plugin.downloadApk(context, installed, target, (received, total, waiting) -> {
+            assertEquals(apk.length(), total);
+            assertFalse(waiting);
+            progress.add(received);
+        });
         try {
             assertTrue(progress.size() > 1);
             for (int i = 1; i < progress.size(); i++) assertTrue(progress.get(i) > progress.get(i - 1));
